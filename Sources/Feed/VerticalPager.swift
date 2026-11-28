@@ -1580,8 +1580,14 @@ struct VerticalPager: UIViewControllerRepresentable {
                 refreshVisibleCells()
             }
 
-            // Velocity Gating (Doom-Scrolling Protection):
-            // If user is flicking rapidly past multiple videos, cancel stale preloads and do NOT waste video chunk bandwidth!
+            // The landing page starts fetching at finger-lift rather than at
+            // settle: that is the difference between a ~0.35s and a ~1.3s first
+            // frame when the page was not warmed ahead of time.
+            preloadPage(at: targetIndex)
+
+            // Velocity Gating (Doom-Scrolling Protection): a flick that will
+            // travel further makes N+1/N+2 stale before they finish, so only the
+            // page that is about to play keeps its bytes.
             if velocityY > 2.5 {
                 let retained: Set<String> = [targetItem.video.id]
                 MediaPreloadManager.shared.cancelAllExcept(retainedKeys: retained)
@@ -1696,6 +1702,11 @@ struct VerticalPager: UIViewControllerRepresentable {
                let prewarmItem = store.items.first(where: { $0.streamId == prewarmId }) {
                 newPinnedKeys.insert(MediaCacheKey.key(for: prewarmItem.video.id))
             }
+            // The second lookahead page is preloaded too, so its bytes must not be
+            // evicted before the swipe that consumes them.
+            if index + 2 < store.items.count {
+                newPinnedKeys.insert(MediaCacheKey.key(for: store.items[index + 2].video.id))
+            }
             let toUnpin = currentlyPinnedKeys.subtracting(newPinnedKeys)
             for k in toUnpin {
                 MediaCacheStorage.shared.unpin(key: k)
@@ -1754,11 +1765,14 @@ struct VerticalPager: UIViewControllerRepresentable {
             FeedPlayerPool.snapshotAndResetDragCounters()
         }
 
-        func preloadAhead(from index: Int) {
-            // Strict N+1 Prewarm: only prewarm the immediate next item (target = index + 1)
-            let target = index + 1
-            guard target >= 0 && target < store.items.count else { return }
-            let videoId = store.items[target].video.id
+        /// Resolve one page and warm its first bytes.
+        ///
+        /// Idempotent by construction: the resolve is shared through the view
+        /// model's in-flight map, and `MediaPreloadManager` returns early when the
+        /// key already holds `targetSize` bytes.
+        func preloadPage(at index: Int) {
+            guard index >= 0 && index < store.items.count else { return }
+            let videoId = store.items[index].video.id
 
             Task { [weak viewModel] in
                 // Priority 1 for speculative background prewarming
@@ -1790,6 +1804,17 @@ struct VerticalPager: UIViewControllerRepresentable {
                     }
                 }
             }
+        }
+
+        /// Lookahead depth 2.
+        ///
+        /// One page is not enough. A cold page costs ~2s of resolve plus ~1s of
+        /// first bytes, while normal scrolling swipes every 2-3s — measured on
+        /// build 8, N+1 alone left 40% of pages cold (`WAN_CDN` p50 TTFF 1.35s
+        /// against 0.35s when the bytes were already on disk).
+        func preloadAhead(from index: Int) {
+            preloadPage(at: index + 1)
+            preloadPage(at: index + 2)
         }
     }
 }
