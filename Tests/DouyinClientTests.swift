@@ -56,10 +56,72 @@ final class DouyinClientTests: XCTestCase {
         }
     }
 
-    /// The mirror is videos only: an image-only entry is not content.
-    func testFeedEntryWithoutPlayableVideoIsNotFound() {
+    /// A 图文 entry has no `video` block and must still resolve: requiring video
+    /// here is what made every gallery page fail.
+    func testFeedImagePostResolvesToSlides() throws {
+        let content = try DouyinClient.content(
+            fromFeed: Self.feedJSON,
+            awemeId: "7440000000000000013"
+        )
+        guard case .images(let slides, let music) = content else {
+            return XCTFail("expected an image post, got \(content)")
+        }
+        XCTAssertEqual(slides.count, 1)
+        XCTAssertEqual(slides.first?.imageUrl.absoluteString, "https://p3.douyinpic.com/feed-slide.jpg")
+        XCTAssertNil(slides.first?.motionUrl)
+        XCTAssertNil(slides.first?.aspectRatio)
+        XCTAssertNil(music)
+    }
+
+    /// 图文 first, its synthetic `video` block second — the order the post's own
+    /// player uses.
+    func testImagePostWinsOverItsSyntheticVideo() throws {
+        let body = Data("""
+        {"status_code":0,"aweme_list":[{"aweme_id":"1",
+          "video":{"width":720,"height":1280,"play_addr":{"url_list":["https://v3.douyinvod.com/slideshow.mp4"]}},
+          "images":[
+            {"url_list":["https://p3.douyinpic.com/a.jpg"],"width":1080,"height":1440},
+            {"url_list":["https://p3.douyinpic.com/b.jpg"],"width":1080,"height":1080}
+          ]}]}
+        """.utf8)
+        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
+        guard case .images(let slides, _) = content else {
+            return XCTFail("expected an image post, got \(content)")
+        }
+        XCTAssertEqual(slides.map(\.imageUrl.absoluteString), [
+            "https://p3.douyinpic.com/a.jpg",
+            "https://p3.douyinpic.com/b.jpg"
+        ])
+        XCTAssertEqual(slides[0].aspectRatio ?? -1, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(slides[1].aspectRatio ?? -1, 1.0, accuracy: 0.0001)
+    }
+
+    /// Live Photo: the slide carries its motion clip, and the post's music comes
+    /// along for the gallery's BGM.
+    func testLivePhotoSlideCarriesMotionAndMusic() throws {
+        let body = Data("""
+        {"status_code":0,"aweme_list":[{"aweme_id":"1",
+          "images":[{"url_list":["https://p3.douyinpic.com/live.jpg"],"width":1080,"height":1920,
+                     "video":{"play_addr":{"url_list":["https://v3.douyinvod.com/live.mp4"]}}}],
+          "music":{"play_url":{"url_list":["https://sf.douyinmusic.com/bgm.mp3"]}}}]}
+        """.utf8)
+        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
+        guard case .images(let slides, let music) = content else {
+            return XCTFail("expected an image post, got \(content)")
+        }
+        XCTAssertEqual(slides.first?.motionUrl?.absoluteString, "https://v3.douyinvod.com/live.mp4")
+        XCTAssertTrue(slides.first?.isLivePhoto == true)
+        XCTAssertEqual(music?.absoluteString, "https://sf.douyinmusic.com/bgm.mp3")
+    }
+
+    /// An image post whose only slide has no usable URL is not renderable; it must
+    /// fail loudly instead of showing a blank poster.
+    func testImagePostWithoutUsableSlideIsNotFound() {
+        let body = Data("""
+        {"status_code":0,"aweme_list":[{"aweme_id":"1","images":[{"url_list":[]}]}]}
+        """.utf8)
         assertFailure(.notFound) {
-            try DouyinClient.content(fromFeed: Self.feedJSON, awemeId: "7440000000000000013")
+            try DouyinClient.content(fromFeed: body, awemeId: "1")
         }
     }
 

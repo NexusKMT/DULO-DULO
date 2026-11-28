@@ -208,10 +208,10 @@ struct DouyinClient {
         guard let entry = entries.first(where: { $0.awemeId == awemeId }) else {
             throw Failure.notFound
         }
-        guard let video = entry.video, let content = videoContent(video) else {
-            throw Failure.notFound
-        }
-        return content
+        // 图文 posts travel through this same endpoint: `images` wins over the
+        // synthetic `video` block the post also carries, exactly like the post's
+        // own player. Requiring `video` here dropped every gallery on the floor.
+        return try media(from: entry)
     }
 
     private static func media(from aweme: Aweme) throws -> MediaContent {
