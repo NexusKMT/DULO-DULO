@@ -50,9 +50,12 @@ extension MediaContent {
 /// Resolves one Douyin aweme id into playable content, in-app.
 ///
 /// Two transports, in order:
-/// 1. the Android app feed — the only transport; it carries videos and image posts;
-/// 2. the Android app feed — videos only, used when the web endpoint answers with
-///    a risk-control block instead of data.
+/// 1. the Android app feed — the happy path. Fast (~200 ms), the official app
+///    protocol, carries videos and image posts. Best-effort: for ~5% of ids the
+///    response is a recommendation list that does not include the requested post.
+/// 2. the web detail endpoint, slim anonymous form — the fallback for those
+///    misses. An exact per-id lookup, and the only payload with a real rendition
+///    ladder (multiple `bit_rate` gears, H.264 included).
 ///
 /// Nothing is cached here: every call mints fresh, expiring CDN URLs, which is
 /// what the deleted server did on the app's behalf.
@@ -66,10 +69,29 @@ struct DouyinClient {
         case malformed
     }
 
+    /// The wire a resolve came back on. `app_feed` is the happy path;
+    /// `web_detail` is the fallback that covered a feed miss.
+    enum Transport: String {
+        case appFeed = "app_feed"
+        case webDetail = "web_detail"
+    }
+
+    /// What `content(for:)` hands back: the playable content plus the transport
+    /// it arrived on — telemetry needs the wire, the player needs the content.
+    struct Resolved {
+        let content: MediaContent
+        let transport: Transport
+    }
+
     static let shared = DouyinClient()
 
     /// 12 s: when the endpoint answers at all it answers in well under a second.
     static let requestTimeout: TimeInterval = 12
+
+    /// A current desktop Chrome. Douyin rejects older shared identities on the
+    /// detail endpoint, and the UA has to match the Origin/Referer pair below.
+    static let webUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
     /// The app identity the mobile feed endpoint expects.
     static let appUserAgent = "com.ss.android.ugc.aweme/300201 (Linux; U; Android 13; "
@@ -88,26 +110,39 @@ struct DouyinClient {
         self.init(session: URLSession(configuration: Self.makeConfiguration()))
     }
 
-    /// Resolves `awemeId` into playable content.
+    /// Resolves `awemeId` into playable content plus the transport it arrived on.
     ///
     /// - Throws: `Failure` for any outcome that is not content. A cancelled task
     ///   surfaces as `CancellationError` rather than `.network`, so a caller can
     ///   tell "the page scrolled away" from "Douyin is unreachable".
-    func content(for awemeId: String) async throws -> MediaContent {
-        // One transport: the Android app feed. The web detail endpoint needs the
-        // browser identity and answers blocked requests with Uifid challenges.
-        try await contentFromFeed(awemeId: awemeId)
+    func content(for awemeId: String) async throws -> Resolved {
+        do {
+            return try await contentFromFeed(awemeId: awemeId)
+        } catch let primary as Failure {
+            // The feed's miss is a coverage gap, not a block: the same id fails
+            // on every client stack and the detail lookup recovers it (measured
+            // 2026-11-28, three stacks, two egress IPs). Only a `Failure` falls
+            // through; Cancellation propagates untouched.
+            do {
+                return try await contentFromDetail(awemeId: awemeId)
+            } catch {
+                throw primary
+            }
+        }
     }
 
     // MARK: - Transports
 
-    private func contentFromFeed(awemeId: String) async throws -> MediaContent {
+    private func contentFromFeed(awemeId: String) async throws -> Resolved {
         var lastFailure = Failure.notFound
         for host in Self.feedHosts {
             do {
                 let request = try Self.feedRequest(awemeId: awemeId, host: host)
                 let data = try await fetch(request)
-                return try Self.content(fromFeed: data, awemeId: awemeId)
+                return Resolved(
+                    content: try Self.content(fromFeed: data, awemeId: awemeId),
+                    transport: .appFeed
+                )
             } catch let failure as Failure {
                 lastFailure = failure
             } catch {
@@ -115,6 +150,12 @@ struct DouyinClient {
             }
         }
         throw lastFailure
+    }
+
+    private func contentFromDetail(awemeId: String) async throws -> Resolved {
+        let request = try Self.detailRequest(awemeId: awemeId)
+        let data = try await fetch(request)
+        return Resolved(content: try Self.content(fromDetail: data), transport: .webDetail)
     }
 
     private func fetch(_ request: URLRequest) async throws -> Data {
@@ -167,6 +208,30 @@ struct DouyinClient {
         return request
     }
 
+    static func detailRequest(awemeId: String) throws -> URLRequest {
+        guard isPlausible(awemeId: awemeId) else { throw Failure.notFound }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "www.douyin.com"
+        components.path = "/aweme/v1/web/aweme/detail/"
+        // Exactly two parameters. The browser client's device_platform /
+        // version_code / screen_width set is what trips the Argus gate.
+        components.queryItems = [
+            URLQueryItem(name: "aweme_id", value: awemeId),
+            URLQueryItem(name: "aid", value: "6383"),
+        ]
+        guard let url = components.url else { throw Failure.malformed }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = requestTimeout
+        // No cookies, no signature: this is the anonymous slim form.
+        request.setValue(webUserAgent, forHTTPHeaderField: "user-agent")
+        request.setValue("https://open.douyin.com", forHTTPHeaderField: "origin")
+        request.setValue("https://open.douyin.com", forHTTPHeaderField: "referer")
+        request.setValue("application/json", forHTTPHeaderField: "accept")
+        return request
+    }
+
     static func makeConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = requestTimeout
@@ -212,6 +277,22 @@ struct DouyinClient {
         // synthetic `video` block the post also carries, exactly like the post's
         // own player. Requiring `video` here dropped every gallery on the floor.
         return try media(from: entry)
+    }
+
+    /// Maps a `/aweme/v1/web/aweme/detail/` body onto content.
+    static func content(fromDetail data: Data) throws -> MediaContent {
+        let envelope: DetailEnvelope
+        do {
+            envelope = try JSONDecoder().decode(DetailEnvelope.self, from: data)
+        } catch {
+            throw Failure.malformed
+        }
+        // A 200 whose body has no `status_code` is Douyin's soft block: the
+        // identity is burnt, the aweme is not gone. Nothing usable in the body.
+        guard let statusCode = envelope.statusCode else { throw Failure.notFound }
+        guard statusCode == 0 else { throw Failure.notFound }
+        guard let aweme = envelope.awemeDetail else { throw Failure.notFound }
+        return try media(from: aweme)
     }
 
     private static func media(from aweme: Aweme) throws -> MediaContent {
@@ -325,6 +406,22 @@ private func douyinExpiry(of url: URL) -> Date? {
 //
 // Every field Douyin may omit, renumber or return as a string is read leniently:
 // one unexpected field type must not turn a resolvable post into `.malformed`.
+
+private struct DetailEnvelope: Decodable {
+    let statusCode: Int?
+    let awemeDetail: Aweme?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        statusCode = container.lenientInt(.statusCode)
+        awemeDetail = try? container.decode(Aweme.self, forKey: .awemeDetail)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case statusCode = "status_code"
+        case awemeDetail = "aweme_detail"
+    }
+}
 
 private struct FeedEnvelope: Decodable {
     let statusCode: Int?
@@ -506,18 +603,24 @@ private extension KeyedDecodingContainer {
 
 // MARK: - Request shape, and why it looks like this
 //
-// The web endpoint is called in its *slim* form: `aweme_id` + `aid=6383` only,
-// with a current desktop Chrome UA and an `open.douyin.com` Origin/Referer. That
-// combination is served anonymously. Asking the same endpoint the way the
-// browser client does — the full `device_platform` / `version_code` /
-// `screen_width` / `browser_version` parameter set, or presenting cookies — is
-// what makes ArgusSecurityPlugin reject the call with `403 Uifid Not Found`,
-// because those parameters promise a signed web session we do not have. So we
-// send no cookies, no `X-Bogus`/`a_bogus` signature, and no device parameters;
-// the `URLSession` is cookie-less and cache-less (signed URLs expire, cookies are
-// the identity the WAF validates). The app-feed fallback is the opposite case:
-// there the Android app parameters *are* the identity we claim, so they stay —
-// and that transport returns videos only, never 图文.
+// The feed is spoken the way the Android app speaks it: the device parameters
+// *are* the identity claimed, no cookies ride along, and no signature exists in
+// that protocol at all. It stays the primary because it is the fast, official
+// path — and best-effort: ~5% of ids come back as recommendations only
+// (measured 2026-11-28 across three client stacks and two egress IPs).
+//
+// The web detail endpoint answers those misses, and it is called in its *slim*
+// form: `aweme_id` + `aid=6383` only, with a current desktop Chrome UA and an
+// `open.douyin.com` Origin/Referer. That combination is served anonymously.
+// Asking the same endpoint the way the browser client does — the full
+// `device_platform` / `version_code` / `screen_width` / `browser_version`
+// parameter set — is what makes ArgusSecurityPlugin reject the call with
+// `403 Sign Invalid` (measured 2026-11-28: same browser, same cookies, same
+// egress; slim 4/4, the fat form 403), because those parameters promise a
+// signed web session we do not have. So we send no cookies, no
+// `X-Bogus`/`a_bogus` signature, and no device parameters; the `URLSession`
+// is cookie-less and cache-less (signed URLs expire, cookies are the identity
+// the WAF validates).
 //
 // MARK: - Integration notes
 //

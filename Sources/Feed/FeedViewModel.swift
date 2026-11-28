@@ -147,14 +147,18 @@ final class FeedViewModel: ObservableObject {
             defer { Signposts.endResolve(span) }
             // The app mints its own URLs now; there is no server to ask.
             do {
-                let content = try await DouyinClient.shared.content(for: id)
+                let resolved = try await DouyinClient.shared.content(for: id)
                 // Cache hits never get here, so `duration.ms` is always a real
                 // network resolve — counting hits as latency is how dashboards lie.
                 TelemetryClient.shared.record(Telemetry.resolve(
                     durationMs: span.elapsedMs,
-                    renditions: Self.renditionCount(of: content)
+                    renditions: Self.renditionCount(of: resolved.content),
+                    transport: resolved.transport == .appFeed ? .appFeed : .webDetail
                 ))
-                let lease = Lease(Self.media(from: content, id: id), expiresAt: Self.expiry(of: content))
+                let lease = Lease(
+                    Self.media(from: resolved.content, id: id),
+                    expiresAt: Self.expiry(of: resolved.content)
+                )
                 ResolvedLeaseStore.shared.store(lease.value, for: id, expiresAt: lease.expiresAt)
                 return .ready(lease)
             } catch let failure as DouyinClient.Failure {

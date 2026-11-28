@@ -8,30 +8,137 @@ import Foundation
 #endif
 
 /// Fixture-driven tests for `DouyinClient`. No network: every case drives the
-/// pure decoding seams with an inline body, and the two request-shape tests read
+/// pure decoding seams with an inline body, and the request-shape tests read
 /// the `URLRequest` that would be sent without sending it.
 final class DouyinClientTests: XCTestCase {
 
-    // MARK: - Videos
+    // MARK: - Detail fallback: videos
 
     /// Two renditions, one H.265. The H.265 one has the higher bitrate, and must
     /// still lose: hardware that can play it is the minority on this fleet.
+    func testDetailPrefersNonH265OverHigherBitrateH265() throws {
+        let content = try DouyinClient.content(fromDetail: Self.videoDetail)
+
+        assertVideo(
+            content,
+            url: "https://v3.douyinvod.com/h264-1080.mp4?x-expires=1767225600",
+            cover: "https://p3.douyinpic.com/origin-cover.jpg",
+            width: 1080,
+            height: 1920
+        )
+    }
+
     /// Among the non-H.265 renditions the highest bitrate wins, and a rendition is
     /// H.265 when its URL says so even if `is_h265` is missing.
+    func testDetailPicksHighestBitrateNonH265Rendition() throws {
+        let content = try DouyinClient.content(fromDetail: Self.renditionDetail)
+
+        assertVideo(
+            content,
+            url: "https://v3.douyinvod.com/h264-high.mp4",
+            cover: nil,
+            width: 720,
+            height: 1280
+        )
+    }
+
     /// No `bit_rate` list at all: fall back to `video.play_addr`.
-    // MARK: - Image posts
+    func testDetailFallsBackToPlayAddrWithoutRenditions() throws {
+        let content = try DouyinClient.content(fromDetail: Self.plainVideoDetail)
+
+        assertVideo(
+            content,
+            url: "https://v3.douyinvod.com/plain.mp4",
+            cover: "https://p3.douyinpic.com/plain-cover.jpg",
+            width: 1080,
+            height: 1920
+        )
+    }
+
+    // MARK: - Detail fallback: image posts
 
     /// Three slides, three orientations, one of them a Live Photo — and a sibling
     /// `video` block that must be ignored because the post is 图文.
+    func testDetailImagePostKeepsThreeMixedOrientationSlides() throws {
+        let content = try DouyinClient.content(fromDetail: Self.imageDetail)
+        let (slides, music) = unpackImages(content)
+
+        XCTAssertEqual(slides.count, 3)
+        XCTAssertEqual(
+            slides.map(\.imageUrl.absoluteString),
+            [
+                "https://p3.douyinpic.com/slide-0.jpg",
+                "https://p3.douyinpic.com/slide-1.jpg",
+                "https://p3.douyinpic.com/slide-2.jpg",
+            ]
+        )
+        // Real pixel geometry per slide: 1080x1920, 1920x1080, 1080x1350.
+        XCTAssertEqual(try XCTUnwrap(slides[0].aspectRatio), 1080.0 / 1920.0, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(slides[1].aspectRatio), 1920.0 / 1080.0, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(slides[2].aspectRatio), 1080.0 / 1350.0, accuracy: 1e-12)
+
+        // Only the middle slide is a Live Photo.
+        XCTAssertNil(slides[0].motionUrl)
+        XCTAssertEqual(
+            slides[1].motionUrl?.absoluteString,
+            "https://v3.douyinvod.com/slide-1-live.mp4"
+        )
+        XCTAssertNil(slides[2].motionUrl)
+
+        XCTAssertEqual(music?.absoluteString, "https://lf3.douyinmusic.com/bgm.mp3")
+        XCTAssertEqual(content.signedUrls.count, 5) // 3 stills + 1 motion clip + track
+    }
+
     /// The first slide has no usable URL and the second has no dimensions: the
     /// broken slide is dropped (never rendered as a blank poster) and the slide
     /// that survives reports `nil` rather than a guessed ratio.
-    // MARK: - Failures
+    func testDetailDropsSlideWithoutURLAndOmitsUnknownAspectRatio() throws {
+        let content = try DouyinClient.content(fromDetail: Self.partialImageDetail)
+        let (slides, music) = unpackImages(content)
+
+        XCTAssertEqual(slides.count, 1)
+        XCTAssertEqual(slides[0].imageUrl.absoluteString, "https://p3.douyinpic.com/only-slide.jpg")
+        XCTAssertNil(slides[0].aspectRatio)
+        XCTAssertNil(slides[0].motionUrl)
+        XCTAssertNil(music)
+    }
+
+    // MARK: - Detail fallback: failures
 
     /// A 200 whose body carries no `status_code` is Douyin's soft block for a
     /// burnt identity — no content, but nothing malformed about the transport.
+    func testDetailSoftBlockWithoutStatusCodeIsNotFound() {
+        assertFailure(.notFound) {
+            try DouyinClient.content(fromDetail: Self.softBlockDetail)
+        }
+    }
+
+    func testDetailNonZeroStatusCodeIsNotFound() {
+        assertFailure(.notFound) {
+            try DouyinClient.content(fromDetail: Self.blockedDetail)
+        }
+    }
+
+    func testDetailWithoutAwemeDetailIsNotFound() {
+        assertFailure(.notFound) {
+            try DouyinClient.content(fromDetail: Self.emptyDetail)
+        }
+    }
+
     /// A verification page instead of JSON: the transport worked, the body is junk.
-    // MARK: - App-feed fallback
+    func testDetailGarbledBodyIsMalformed() {
+        assertFailure(.malformed) {
+            try DouyinClient.content(fromDetail: Data("<html>验证码</html>".utf8))
+        }
+    }
+
+    func testDetailEmptyBodyIsMalformed() {
+        assertFailure(.malformed) {
+            try DouyinClient.content(fromDetail: Data())
+        }
+    }
+
+    // MARK: - App feed
 
     /// `count=1` is a hint: the mirror may hand back recommendations too, so the
     /// requested id has to be matched, not taken from index 0.
@@ -198,8 +305,44 @@ final class DouyinClientTests: XCTestCase {
 
     // MARK: - Request shape
     //
-    // These two assertions are the ones that keep the endpoint answering: the
-    // slim parameter set and the UA/Origin/Referer trio are the whole trick.
+    // These assertions are the ones that keep the endpoints answering: the
+    // feed's app-identity parameter set and the detail's slim parameter set +
+    // UA/Origin/Referer trio are the whole trick.
+
+    func testDetailRequestIsTheSlimAnonymousForm() throws {
+        let request = try DouyinClient.detailRequest(awemeId: "7440000000000000001")
+        let url = try XCTUnwrap(request.url)
+
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "www.douyin.com")
+        // `URL.path` drops the trailing slash; the request itself keeps it.
+        XCTAssertEqual(url.path, "/aweme/v1/web/aweme/detail")
+        XCTAssertTrue(url.absoluteString.contains("/aweme/v1/web/aweme/detail/?"))
+
+        let query = try XCTUnwrap(
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        )
+        XCTAssertEqual(query.map(\.name).sorted(), ["aid", "aweme_id"])
+        XCTAssertEqual(query.first { $0.name == "aweme_id" }?.value, "7440000000000000001")
+        XCTAssertEqual(query.first { $0.name == "aid" }?.value, "6383")
+
+        // Nothing from the browser client's device set: these trip the Argus gate.
+        for forbidden in ["device_platform", "version_code", "screen_width",
+                          "screen_height", "pc_client_type", "browser_version"] {
+            XCTAssertFalse(url.absoluteString.contains(forbidden), "must not send \(forbidden)")
+        }
+
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(
+            request.value(forHTTPHeaderField: "user-agent"),
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                + "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+        )
+        XCTAssertEqual(request.value(forHTTPHeaderField: "origin"), "https://open.douyin.com")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "referer"), "https://open.douyin.com")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "accept"), "application/json")
+        XCTAssertNil(request.value(forHTTPHeaderField: "cookie"))
+    }
 
     func testFeedRequestSpeaksTheAndroidAppIdentity() throws {
         XCTAssertEqual(DouyinClient.feedHosts, ["aweme.snssdk.com", "api5-normal-c-lf.amemv.com"])
@@ -238,6 +381,9 @@ final class DouyinClientTests: XCTestCase {
     func testImplausibleIDIsRejectedWithoutARequest() {
         for bad in ["744/../1", ""] {
             XCTAssertThrowsError(try DouyinClient.feedRequest(awemeId: bad, host: "aweme.snssdk.com")) { error in
+                XCTAssertEqual(error as? DouyinClient.Failure, .notFound)
+            }
+            XCTAssertThrowsError(try DouyinClient.detailRequest(awemeId: bad)) { error in
                 XCTAssertEqual(error as? DouyinClient.Failure, .notFound)
             }
         }

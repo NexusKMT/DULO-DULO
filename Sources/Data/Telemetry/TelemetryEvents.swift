@@ -56,10 +56,13 @@ enum Telemetry {
         }
     }
 
-    /// There is exactly one transport left, so this attribute exists to prove the
-    /// old `/resolve/{id}` path never comes back — not to split dashboards.
+    /// The wire that answered a resolve. `app_feed` is the happy path;
+    /// `web_detail` is the slim fallback that covers the feed's coverage-gap
+    /// misses. The dimension keeps those two honest on a dashboard — and proves
+    /// the old `/resolve/{id}` server path never comes back unnoticed.
     enum ResolveTransport: String {
         case appFeed = "app_feed"
+        case webDetail = "web_detail"
     }
 
     enum ResolveFailure: String {
