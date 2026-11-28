@@ -50,7 +50,7 @@ extension MediaContent {
 /// Resolves one Douyin aweme id into playable content, in-app.
 ///
 /// Two transports, in order:
-/// 1. the web detail endpoint — covers videos *and* image posts;
+/// 1. the Android app feed — the only transport; it carries videos and image posts;
 /// 2. the Android app feed — videos only, used when the web endpoint answers with
 ///    a risk-control block instead of data.
 ///
@@ -73,7 +73,6 @@ struct DouyinClient {
 
     /// A current desktop Chrome. Douyin rejects older shared identities on the
     /// detail endpoint, and the UA has to match the Origin/Referer pair below.
-    static let webUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
     /// The app identity the mobile feed endpoint expects.
@@ -99,26 +98,12 @@ struct DouyinClient {
     ///   surfaces as `CancellationError` rather than `.network`, so a caller can
     ///   tell "the page scrolled away" from "Douyin is unreachable".
     func content(for awemeId: String) async throws -> MediaContent {
-        do {
-            return try await contentFromDetail(awemeId: awemeId)
-        } catch let primary as Failure {
-            // The mirror never carries image posts, but for videos it is the only
-            // path left once the web endpoint starts answering with a block.
-            do {
-                return try await contentFromFeed(awemeId: awemeId)
-            } catch {
-                throw primary
-            }
-        }
+        // One transport: the Android app feed. The web detail endpoint needs the
+        // browser identity and answers blocked requests with Uifid challenges.
+        try await contentFromFeed(awemeId: awemeId)
     }
 
     // MARK: - Transports
-
-    private func contentFromDetail(awemeId: String) async throws -> MediaContent {
-        let request = try Self.detailRequest(awemeId: awemeId)
-        let data = try await fetch(request)
-        return try Self.content(fromDetail: data)
-    }
 
     private func contentFromFeed(awemeId: String) async throws -> MediaContent {
         var lastFailure = Failure.notFound
@@ -161,30 +146,6 @@ struct DouyinClient {
     //
     // Internal, not private: `DouyinClientTests` asserts the exact shape here,
     // because getting it wrong is what makes the endpoint answer 403.
-
-    static func detailRequest(awemeId: String) throws -> URLRequest {
-        guard isPlausible(awemeId: awemeId) else { throw Failure.notFound }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "www.douyin.com"
-        components.path = "/aweme/v1/web/aweme/detail/"
-        // Exactly two parameters. The browser client's device_platform /
-        // version_code / screen_width set is what trips the Argus gate.
-        components.queryItems = [
-            URLQueryItem(name: "aweme_id", value: awemeId),
-            URLQueryItem(name: "aid", value: "6383"),
-        ]
-        guard let url = components.url else { throw Failure.malformed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        // No cookies, no signature: this is the anonymous slim form.
-        request.setValue(webUserAgent, forHTTPHeaderField: "user-agent")
-        request.setValue("https://open.douyin.com", forHTTPHeaderField: "origin")
-        request.setValue("https://open.douyin.com", forHTTPHeaderField: "referer")
-        request.setValue("application/json", forHTTPHeaderField: "accept")
-        return request
-    }
 
     static func feedRequest(awemeId: String, host: String) throws -> URLRequest {
         guard isPlausible(awemeId: awemeId) else { throw Failure.notFound }
@@ -235,22 +196,6 @@ struct DouyinClient {
     //
     // Internal, not private: these are the pure seams `DouyinClientTests` drives
     // with fixture bodies. The DTOs they decode stay private to this file.
-
-    /// Maps a `/aweme/v1/web/aweme/detail/` body onto content.
-    static func content(fromDetail data: Data) throws -> MediaContent {
-        let envelope: DetailEnvelope
-        do {
-            envelope = try JSONDecoder().decode(DetailEnvelope.self, from: data)
-        } catch {
-            throw Failure.malformed
-        }
-        // A 200 whose body has no `status_code` is Douyin's soft block: the
-        // identity is burnt, the aweme is not gone. Nothing usable in the body.
-        guard let statusCode = envelope.statusCode else { throw Failure.notFound }
-        guard statusCode == 0 else { throw Failure.notFound }
-        guard let aweme = envelope.awemeDetail else { throw Failure.notFound }
-        return try media(from: aweme)
-    }
 
     /// Maps a `/aweme/v1/feed/` body onto content for exactly `awemeId`.
     static func content(fromFeed data: Data, awemeId: String) throws -> MediaContent {
@@ -379,22 +324,6 @@ private func douyinExpiry(of url: URL) -> Date? {
 //
 // Every field Douyin may omit, renumber or return as a string is read leniently:
 // one unexpected field type must not turn a resolvable post into `.malformed`.
-
-private struct DetailEnvelope: Decodable {
-    let statusCode: Int?
-    let awemeDetail: Aweme?
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        statusCode = container.lenientInt(.statusCode)
-        awemeDetail = try? container.decode(Aweme.self, forKey: .awemeDetail)
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case statusCode = "status_code"
-        case awemeDetail = "aweme_detail"
-    }
-}
 
 private struct FeedEnvelope: Decodable {
     let statusCode: Int?
