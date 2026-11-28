@@ -43,6 +43,17 @@ public enum MediaCacheKey {
         return key(for: sha256Hex(urlString))
     }
 
+    /// Which rendition a signed URL points at. `video_id` changes when Douyin
+    /// hands out a different encode of the same post (H.265 cold storage vs H.264),
+    /// while `sign`/`x-expires` change on every resolve. That makes it the only
+    /// stable discriminator between "same bytes" and "different bytes".
+    public static func rendition(of url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "video_id" })?
+            .value
+    }
+
     /// Normalizes any identifier to have the standard `k_` prefix.
     public static func key(for identifier: String) -> String {
         identifier.hasPrefix("k_") ? identifier : "k_\(identifier)"

@@ -1532,6 +1532,17 @@ struct VerticalPager: UIViewControllerRepresentable {
             applyRolesIfChanged()
         }
 
+        /// `cachedBytes > 0` reported an L2 hit for a one-byte file, which is how a
+        /// page that still had to fetch 120MB looked like a cache hit. FULL means the
+        /// file is complete; PARTIAL means the player will still wait on the network.
+        static func cacheState(for videoId: String) -> (tier: String, hit: Bool) {
+            guard let meta = MediaCacheStorage.shared.metadata(for: "k_\(videoId)"),
+                  meta.cachedBytes > 0 else {
+                return ("WAN_CDN", false)
+            }
+            return meta.isComplete ? ("L2_FULL", true) : ("L2_PARTIAL", false)
+        }
+
         func scrollViewWillEndDragging(
             _ scrollView: UIScrollView,
             withVelocity velocity: CGPoint,
@@ -1546,11 +1557,11 @@ struct VerticalPager: UIViewControllerRepresentable {
             let velocityY = abs(velocity.y)
             let targetItem = store.items[targetIndex]
             let videoId = targetItem.video.id
-            let isCached = MediaCacheStorage.shared.metadata(for: "k_\(videoId)")?.cachedBytes ?? 0 > 0
+            let cacheState = Self.cacheState(for: videoId)
             AVTelemetryTracker.shared.recordSwipeTrigger(
                 for: videoId,
-                cacheTier: isCached ? "L2_FLASH" : "WAN_CDN",
-                isCacheHit: isCached
+                cacheTier: cacheState.tier,
+                isCacheHit: cacheState.hit
             )
             if ExperimentVariant.stickyPrewarmEnabled {
                 let newDirection: PrewarmDirection = targetIndex < prewarmAnchorIndex ? .previous : .next
@@ -1666,11 +1677,11 @@ struct VerticalPager: UIViewControllerRepresentable {
                 // gallery BGM playing under the next page.
                 FeedPlayerPool.shared.handlePageChanged()
                 let videoId = store.items[index].video.id
-                let isCached = MediaCacheStorage.shared.metadata(for: "k_\(videoId)")?.cachedBytes ?? 0 > 0
+                let cacheState = Self.cacheState(for: videoId)
                 AVTelemetryTracker.shared.recordPageSettled(
                     for: videoId,
-                    cacheTier: isCached ? "L2_FLASH" : "WAN_CDN",
-                    isCacheHit: isCached
+                    cacheTier: cacheState.tier,
+                    isCacheHit: cacheState.hit
                 )
             }
             store.visibleStreamIds = [targetId]

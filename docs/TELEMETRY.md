@@ -44,7 +44,7 @@
 | `dulo.session.start` | 9 | `cold_start`(bool)、`experiment.variant` |
 | `dulo.manifest.fetch` | 9/17 | `http.status`、`cache.state`(network/not_modified/disk)、`duration.ms`、`bytes`、`failure.kind` |
 | `dulo.resolve` | 9/17 | `duration.ms`、`renditions`、`transport`(app_feed)、`http.status`、`failure.kind` |
-| `dulo.first_frame` | 9 | `duration.ms`、`cache.tier`、`cache.hit`、`trigger`(swipe/settle) |
+| `dulo.first_frame` | 9 | `duration.ms`、`cache.tier`(L2_FULL/L2_PARTIAL/WAN_CDN)、`cache.hit`(只在整条已缓存时为 true)、`trigger`(swipe/settle) |
 | `dulo.stall` | 13 | `duration.ms`、`reason`(buffer)、`sample_rate` |
 | `dulo.playback.interrupt` | 9 | `reason`(audio/route/background) |
 | `dulo.upstream.choice` | 9 | `line`(0/1/2，无 line 参数时省略)、`winner`(primary/variant)、`ttfb.ms`；每个冷启动视频只发一次 |

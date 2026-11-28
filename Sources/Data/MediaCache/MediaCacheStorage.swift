@@ -6,12 +6,24 @@ public struct CacheMetadata: Codable, Equatable {
     public var contentType: String
     public var cachedBytes: Int64
     public var lastAccessTime: TimeInterval
+    /// Identity of the rendition the cached bytes came from (`video_id`).
+    /// The same `aweme_id` can resolve to an H.265 cold-storage URL and an H.264
+    /// one; appending bytes from one after the other produced a file that is
+    /// neither. `nil` on entries written before this field existed.
+    public var rendition: String?
 
-    public init(contentLength: Int64, contentType: String, cachedBytes: Int64, lastAccessTime: TimeInterval) {
+    public init(
+        contentLength: Int64,
+        contentType: String,
+        cachedBytes: Int64,
+        lastAccessTime: TimeInterval,
+        rendition: String? = nil
+    ) {
         self.contentLength = contentLength
         self.contentType = contentType
         self.cachedBytes = cachedBytes
         self.lastAccessTime = lastAccessTime
+        self.rendition = rendition
     }
 
     public var isComplete: Bool {
@@ -61,6 +73,7 @@ public final class MediaCacheStorage {
         try? dirUrl.setResourceValues(resourceValues)
 
         purgeContaminatedLegacyKeys()
+        migrateFormatIfNeeded()
         totalDiskUsage = calculateInitialDiskUsage()
     }
 
@@ -79,6 +92,21 @@ public final class MediaCacheStorage {
                 }
             }
         }
+    }
+
+    /// Format 2 stamps every entry with the rendition it came from. Entries from
+    /// format 1 cannot be trusted — the same `aweme_id` may have been fetched as
+    /// H.265 and then resumed as H.264 into one file — so they are dropped once.
+    private func migrateFormatIfNeeded() {
+        let marker = cacheDirectory.appendingPathComponent("format.version")
+        let current = (try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current != "2" else { return }
+        if let items = try? fileManager.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
+            for item in items where item.lastPathComponent != "format.version" {
+                try? fileManager.removeItem(at: item)
+            }
+        }
+        try? "2".write(to: marker, atomically: true, encoding: .utf8)
     }
 
     // MARK: - Key Pinning (Active Video Protection with Reference Counting)
@@ -118,6 +146,22 @@ public final class MediaCacheStorage {
         return readMetadataLocked(for: MediaCacheKey.key(for: key))
     }
 
+    /// Throws away one entry, data file included. Used when the file on disk was
+    /// fetched for a different rendition than the URL now points at.
+    public func invalidate(key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let k = MediaCacheKey.key(for: key)
+        metadataMemoryCache.removeValue(forKey: k)
+        dirtyMetadataKeys.remove(k)
+        pinCounts.removeValue(forKey: k)
+        let directory = itemDirectory(for: k)
+        if let size = try? fileManager.attributesOfItem(atPath: directory.path)[.size] as? Int64 {
+            totalDiskUsage = max(0, totalDiskUsage - size)
+        }
+        try? fileManager.removeItem(at: directory)
+    }
+
     public func touch(key: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -132,7 +176,12 @@ public final class MediaCacheStorage {
         scheduleDebouncedFlushLocked()
     }
 
-    public func setMetadata(for key: String, contentLength: Int64, contentType: String) {
+    public func setMetadata(
+        for key: String,
+        contentLength: Int64,
+        contentType: String,
+        rendition: String? = nil
+    ) {
         lock.lock()
         defer { lock.unlock() }
         let k = MediaCacheKey.key(for: key)
@@ -140,10 +189,12 @@ public final class MediaCacheStorage {
             contentLength: contentLength,
             contentType: contentType,
             cachedBytes: 0,
-            lastAccessTime: Date().timeIntervalSince1970
+            lastAccessTime: Date().timeIntervalSince1970,
+            rendition: rendition
         )
         meta.contentLength = contentLength
         meta.contentType = contentType
+        if let rendition { meta.rendition = rendition }
         meta.lastAccessTime = Date().timeIntervalSince1970
         writeMetadataLocked(meta, for: k, persistToDisk: true)
         dirtyMetadataKeys.remove(k)
@@ -225,7 +276,8 @@ public final class MediaCacheStorage {
         data: Data,
         offset: Int64,
         contentLength: Int64,
-        contentType: String
+        contentType: String,
+        rendition: String? = nil
     ) {
         lock.lock()
         defer { lock.unlock() }
@@ -257,8 +309,10 @@ public final class MediaCacheStorage {
             contentLength: contentLength,
             contentType: contentType,
             cachedBytes: 0,
-            lastAccessTime: Date().timeIntervalSince1970
+            lastAccessTime: Date().timeIntervalSince1970,
+            rendition: rendition
         )
+        if let rendition { meta.rendition = rendition }
         let prevCached = meta.cachedBytes
         meta.contentLength = max(meta.contentLength, contentLength)
         meta.contentType = contentType.isEmpty ? meta.contentType : contentType

@@ -24,14 +24,6 @@ public final class LocalMediaProxyServer {
     private let clientQueue = DispatchQueue(label: "dev.dulo.localMediaProxy.client", qos: .userInitiated, attributes: .concurrent)
 
     private let storage: MediaCacheStorage
-    /// The edge that won the upstream race for a cache key. Remembered so the
-    /// streaming request does not re-lottery the same video on every range.
-    private struct UpstreamChoice {
-        let signedURL: String
-        let edge: URL
-    }
-    private var upstreamChoice: [String: UpstreamChoice] = [:]
-    private let upstreamLock = NSLock()
 
     #if canImport(UIKit)
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
@@ -372,12 +364,26 @@ public final class LocalMediaProxyServer {
             }
         }
 
-        // Determine content length & type
+        // Determine content length & type. A file fetched for another rendition is
+        // not a cache hit: continuing it would splice two encodes at a byte offset.
+        let rendition = MediaCacheKey.rendition(of: remoteUrl)
         var meta = storage.metadata(for: cacheKey)
+        if let existing = meta,
+           let stored = existing.rendition,
+           let rendition,
+           stored != rendition {
+            storage.invalidate(key: cacheKey)
+            meta = nil
+        }
         if (meta?.contentLength ?? 0) <= 0 {
-            if let probe = probeFastest(url: remoteUrl) {
-                storage.setMetadata(for: cacheKey, contentLength: probe.length, contentType: probe.type)
-                rememberUpstream(probe.url, signed: remoteUrl, for: cacheKey)
+            if let probe = MediaUpstreamChoiceStore.probeAndRemember(url: remoteUrl),
+               let extent = Self.extent(of: probe.response) {
+                storage.setMetadata(
+                    for: cacheKey,
+                    contentLength: extent.length,
+                    contentType: extent.type,
+                    rendition: rendition
+                )
                 meta = storage.metadata(for: cacheKey)
             }
         }
@@ -489,7 +495,10 @@ public final class LocalMediaProxyServer {
         if currentOffset <= end {
             streamFromCDN(
                 clientFd: clientFd,
-                remoteUrl: remoteUrl,
+                // Every cold range goes through the race, not just the first-ever
+                // probe: a partially cached video skips the metadata path, and that
+                // is exactly the case that used to sit on one slow edge for 9s.
+                remoteUrl: MediaUpstreamChoiceStore.edge(for: remoteUrl),
                 cacheKey: cacheKey,
                 start: currentOffset,
                 end: end,
@@ -529,7 +538,8 @@ public final class LocalMediaProxyServer {
                     data: chunk,
                     offset: writeOffset,
                     contentLength: totalLength,
-                    contentType: contentType
+                    contentType: contentType,
+                    rendition: MediaCacheKey.rendition(of: remoteUrl)
                 )
                 writeOffset += Int64(chunk.count)
                 lastActivityTime = Date().timeIntervalSince1970
@@ -571,54 +581,17 @@ public final class LocalMediaProxyServer {
 
     // MARK: - Preflight Probing
 
-    /// Only the *edge* is reused: the signed URL carries an expiry, so a remembered
-    /// winner from an older signature would answer 403 forever.
-    private func upstreamURL(for cacheKey: String, signed: URL) -> URL? {
-        upstreamLock.lock()
-        defer { upstreamLock.unlock() }
-        guard let choice = upstreamChoice[cacheKey], choice.signedURL == signed.absoluteString else {
-            return nil
-        }
-        return choice.edge
-    }
-
-    private func rememberUpstream(_ edge: URL, signed: URL, for cacheKey: String) {
-        upstreamLock.lock()
-        defer { upstreamLock.unlock() }
-        upstreamChoice[cacheKey] = UpstreamChoice(signedURL: signed.absoluteString, edge: edge)
-    }
-
-    /// Races every line the URL advertises and keeps the first edge to answer.
-    /// The `Range: bytes=0-1` probe is also the cheapest honest measurement of
-    /// first-byte latency: 3.84s on a good edge, 14.14s on a bad one.
-    private func probeFastest(url: URL) -> (length: Int64, type: String, url: URL)? {
-        let candidates = MediaUpstreamResolver.candidates(for: url)
-        let semaphore = DispatchSemaphore(value: 0)
-        let probe = HedgedResponseProbe(semaphore: semaphore)
-        let session = URLSession(configuration: .ephemeral, delegate: probe, delegateQueue: nil)
-        for candidate in candidates {
-            probe.start(candidate, on: session)
-        }
-        if semaphore.wait(timeout: .now() + 8.0) == .timedOut {
-            probe.abandon()
-        }
-        session.invalidateAndCancel()
-
-        guard let winner = probe.winner else { return nil }
-        let http = winner.response
-        let type = http.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
-        TelemetryClient.shared.record(Telemetry.upstreamChoice(
-            line: MediaUpstreamResolver.line(of: winner.url),
-            winner: winner.url == url ? .primary : .variant,
-            ttfbMs: winner.latencyMs
-        ))
-        if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+    /// Length and MIME type out of a probe response; the total lives after the
+    /// slash of `Content-Range`, or in `Content-Length` when the server ignored it.
+    private static func extent(of response: HTTPURLResponse) -> (length: Int64, type: String)? {
+        let type = response.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
+        if let cr = response.value(forHTTPHeaderField: "Content-Range"),
            let slashIdx = cr.lastIndex(of: "/"),
            let total = Int64(cr[cr.index(after: slashIdx)...].trimmingCharacters(in: .whitespaces)) {
-            return (total, type, winner.url)
+            return (total, type)
         }
-        if let cl = http.value(forHTTPHeaderField: "Content-Length"), let total = Int64(cl) {
-            return (total, type, winner.url)
+        if let cl = response.value(forHTTPHeaderField: "Content-Length"), let total = Int64(cl) {
+            return (total, type)
         }
         return nil
     }
@@ -684,95 +657,6 @@ public final class LocalMediaProxyServer {
 }
 
 // MARK: - Streaming URLSession Delegate
-
-private final class HedgedResponseProbe: NSObject, URLSessionDataDelegate {
-    struct Winner {
-        let url: URL
-        let response: HTTPURLResponse
-        let latencyMs: Double
-    }
-
-    private let semaphore: DispatchSemaphore
-    private let lock = NSLock()
-    private let startedAt = Date()
-    private var urlsByTask: [Int: URL] = [:]
-    private var started = 0
-    private var finished = 0
-    private var didSignal = false
-    private(set) var winner: Winner?
-
-    init(semaphore: DispatchSemaphore) {
-        self.semaphore = semaphore
-    }
-
-    /// Every candidate starts immediately: staggering would only re-introduce the
-    /// wait this exists to remove.
-    func start(_ url: URL, on session: URLSession) {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
-        request.setValue(MediaNetworkHeaders.douyinUA, forHTTPHeaderField: "User-Agent")
-        request.setValue(MediaNetworkHeaders.douyinReferer, forHTTPHeaderField: "Referer")
-        request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
-        let task = session.dataTask(with: request)
-        lock.lock()
-        urlsByTask[task.taskIdentifier] = url
-        started += 1
-        lock.unlock()
-        task.resume()
-    }
-
-    /// Called when the overall wait expired: nothing to win any more.
-    func abandon() {
-        lock.lock()
-        winner = nil
-        lock.unlock()
-        signal()
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
-        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-    ) {
-        completionHandler(.cancel)
-        lock.lock()
-        if winner == nil,
-           let url = urlsByTask[dataTask.taskIdentifier],
-           let http = response as? HTTPURLResponse,
-           (200...299).contains(http.statusCode) {
-            winner = Winner(
-                url: url,
-                response: http,
-                latencyMs: Date().timeIntervalSince(startedAt) * 1000
-            )
-            lock.unlock()
-            signal()
-            return
-        }
-        lock.unlock()
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock()
-        finished += 1
-        let allDone = finished >= started
-        let hasNoWinner = winner == nil
-        lock.unlock()
-        // A dead candidate must not end the race while a live one is still out;
-        // an all-dead race must end immediately rather than after the timeout.
-        if allDone && hasNoWinner {
-            signal()
-        }
-    }
-
-    private func signal() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !didSignal else { return }
-        didSignal = true
-        semaphore.signal()
-    }
-}
 
 private final class ChunkStreamer: NSObject, URLSessionDataDelegate {
     private let expectedStart: Int64

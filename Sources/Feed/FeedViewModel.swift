@@ -68,6 +68,13 @@ final class FeedViewModel: ObservableObject {
         if !force, let cached = cachedLease(for: id) {
             return .ready(cached)
         }
+        // A cold launch has no in-memory lease, and re-resolving costs a measured
+        // 2.0s. The signed URL already carries its own expiry, so a persisted one
+        // is exactly as valid as the one this process would fetch.
+        if !force, let persisted = ResolvedLeaseStore.shared.lease(for: id) {
+            resolvedMediaCache.put(key: id, lease: persisted)
+            return .ready(persisted)
+        }
         if let pending = inFlight[id], !force {
             if priority >= pending.priority {
                 return await pending.task.value
@@ -88,12 +95,16 @@ final class FeedViewModel: ObservableObject {
                     durationMs: span.elapsedMs,
                     renditions: Self.renditionCount(of: content)
                 ))
-                return .ready(Lease(Self.media(from: content, id: id), expiresAt: Self.expiry(of: content)))
+                let lease = Lease(Self.media(from: content, id: id), expiresAt: Self.expiry(of: content))
+                ResolvedLeaseStore.shared.store(lease.value, for: id, expiresAt: lease.expiresAt)
+                return .ready(lease)
             } catch let failure as DouyinClient.Failure {
                 let resolution: MediaResolution
                 let mapped: (Telemetry.ResolveFailure, Int?)
                 switch failure {
                 case .notFound:
+                    // A post that vanished must not keep replaying from disk.
+                    ResolvedLeaseStore.shared.forget(id)
                     resolution = .notFound
                     mapped = (.notFound, nil)
                 case .network:

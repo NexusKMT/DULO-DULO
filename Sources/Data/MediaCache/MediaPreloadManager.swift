@@ -16,6 +16,9 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
 
     private struct TaskContext {
         let key: String
+        /// Which rendition the warmed bytes belong to, stamped on every chunk so a
+        /// later resolve to a different encode cannot resume this file.
+        let rendition: String?
         var targetSize: Int64
         var currentOffset: Int64
         var totalLength: Int64
@@ -89,6 +92,7 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         activeTasks[cacheKey] = task
         taskContexts[taskId] = TaskContext(
             key: cacheKey,
+            rendition: MediaCacheKey.rendition(of: url),
             targetSize: targetSize,
             currentOffset: 0,
             totalLength: 0,
@@ -150,6 +154,7 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         let key = ctx.key
         let totalLen = ctx.totalLength
         let cType = ctx.contentType
+        let rendition = ctx.rendition
 
         // Locate `moov`, then let its sample table — not a constant — decide how
         // many bytes the first `preloadSeconds` need (ISO/IEC 14496-12 stbl).
@@ -178,7 +183,8 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
             data: data,
             offset: writeOffset,
             contentLength: totalLen,
-            contentType: cType
+            contentType: cType,
+            rendition: rendition
         )
 
         // If target size reached, gracefully stop!
