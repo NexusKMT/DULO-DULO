@@ -62,10 +62,10 @@ final class FeedViewModel: ObservableObject {
                 try await loadShardedFeed()
             } catch let mediaError as MediaException {
                 videos = []
-                error = mediaError.message
+                self.error = mediaError.message
             } catch {
                 videos = []
-                error = "读取视频列表失败"
+                self.error = "读取视频列表失败"
             }
         }
     }
