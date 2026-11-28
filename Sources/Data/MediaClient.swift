@@ -80,14 +80,14 @@ struct MediaClient {
             data = body
             http = response as? HTTPURLResponse
         } catch {
-            record(status: nil, bytes: 0, cacheState: .network, failure: .from(error), span: span)
+            Self.record(status: nil, bytes: 0, cacheState: .network, failure: .from(error), span: span)
             throw error
         }
 
         switch http?.statusCode ?? 0 {
         case 304:
             guard let cached = cache.validatedBody() else {
-                record(status: 304, bytes: 0, cacheState: .disk, failure: .http, span: span)
+                Self.record(status: 304, bytes: 0, cacheState: .disk, failure: .http, span: span)
                 throw MediaException("媒体清单缓存不可用")
             }
             let items = try await Self.decode(cached, status: 304, cacheState: .notModified, bytes: 0, span: span)
@@ -113,7 +113,7 @@ struct MediaClient {
                     failure: .http
                 )
             }
-            record(status: http?.statusCode, bytes: 0, cacheState: .network, failure: .http, span: span)
+            Self.record(status: http?.statusCode, bytes: 0, cacheState: .network, failure: .http, span: span)
             throw MediaException("获取媒体清单异常: HTTP \(http?.statusCode ?? 0)")
         }
     }
