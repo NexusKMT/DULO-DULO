@@ -16,8 +16,9 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         var currentOffset: Int64
         var totalLength: Int64
         var contentType: String
-        var headerBuffer: Data
-        var hasParsedHeader: Bool
+        /// Walks box headers as bytes arrive, so a `moov` behind a large
+        /// `free`/`skip` box is still found (a fixed 1KB probe was not enough).
+        var scanner: MP4BoxScanner
     }
 
     private let storage: MediaCacheStorage
@@ -38,64 +39,10 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         super.init()
     }
 
-    /// Parses ISO BMFF (MP4) box headers (ftyp, moov) to calculate the exact byte boundary needed to decode the video.
-    /// Returns the required byte offset (moov.offset + moov.size) if moov is at the file start, or nil.
+    /// `moov` end for a header prefix, kept for callers holding only a prefix.
+    /// The preload path itself uses `MP4BoxScanner` incrementally.
     public static func parseMoovBoundary(in data: Data) -> Int64? {
-        guard data.count >= 8 else { return nil }
-        var offset = 0
-        let count = data.count
-
-        while offset >= 0, offset + 8 <= count {
-            guard let boxSize32 = readUInt32BE(data, at: offset),
-                  let rawBoxType = readBytes(data, at: offset + 4, count: 4) else { break }
-            let boxType = String(data: rawBoxType, encoding: .isoLatin1) ?? ""
-
-            var boxSize = Int64(boxSize32)
-            if boxSize32 == 1 {
-                // 64-bit largesize. Reject values that cannot be represented by Int64
-                // instead of trapping in Int64(UInt64).
-                guard offset + 16 <= count,
-                      let rawSize = readUInt64BE(data, at: offset + 8),
-                      rawSize <= UInt64(Int64.max) else { return nil }
-                boxSize = Int64(rawSize)
-            } else if boxSize32 == 0 {
-                // Box extends to EOF; the caller only has a header prefix, so stop.
-                break
-            }
-
-            guard boxSize > 0, boxSize <= 500 * 1024 * 1024 else { break }
-
-            if boxType == "moov" {
-                let (end, overflow) = Int64(offset).addingReportingOverflow(boxSize)
-                return overflow ? nil : end
-            } else if boxType == "mdat" {
-                // mdat encountered before moov -> moov is located at EOF.
-                break
-            }
-
-            guard boxSize <= Int64(Int.max) else { return nil }
-            offset += Int(boxSize)
-        }
-        return nil
-    }
-
-    private static func readBytes(_ data: Data, at offset: Int, count: Int) -> Data? {
-        guard offset >= 0, count >= 0, offset + count <= data.count else { return nil }
-        return data.subdata(in: offset..<offset + count)
-    }
-
-    private static func readUInt32BE(_ data: Data, at offset: Int) -> UInt32? {
-        guard offset >= 0, offset + 4 <= data.count else { return nil }
-        return data.withUnsafeBytes { buffer in
-            buffer.loadUnaligned(fromByteOffset: offset, as: UInt32.self).bigEndian
-        }
-    }
-
-    private static func readUInt64BE(_ data: Data, at offset: Int) -> UInt64? {
-        guard offset >= 0, offset + 8 <= data.count else { return nil }
-        return data.withUnsafeBytes { buffer in
-            buffer.loadUnaligned(fromByteOffset: offset, as: UInt64.self).bigEndian
-        }
+        MP4BoxScanner.moovEnd(in: data)
     }
 
     /// Preloads up to `targetSize` bytes (default 800KB) of the specified video/motion URL directly to disk.
@@ -134,8 +81,7 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
             currentOffset: 0,
             totalLength: 0,
             contentType: "video/mp4",
-            headerBuffer: Data(),
-            hasParsedHeader: false
+            scanner: MP4BoxScanner()
         )
         lock.unlock()
 
@@ -193,22 +139,20 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         let totalLen = ctx.totalLength
         let cType = ctx.contentType
 
-        // ByteDance TTVideoEngine moov-Aware Dynamic Expansion:
-        // Parse ISO BMFF container on initial packet(s) to accurately calculate required moov boundary
-        if !ctx.hasParsedHeader {
-            if ctx.headerBuffer.count < 1024 {
-                ctx.headerBuffer.append(data.prefix(1024 - ctx.headerBuffer.count))
-            }
-            if let requiredMoovBoundary = Self.parseMoovBoundary(in: ctx.headerBuffer) {
-                ctx.hasParsedHeader = true
-                ctx.headerBuffer.removeAll()
-                let dynamicTarget = requiredMoovBoundary + (512 * 1024) // moov + first GOP
-                ctx.targetSize = min(max(ctx.targetSize, dynamicTarget), Self.maxAdaptivePreloadSize)
-            } else if ctx.currentOffset >= 65536 {
-                // If 64KB passed without identifying moov at start, fallback to default targetSize
-                ctx.hasParsedHeader = true
-                ctx.headerBuffer.removeAll()
-            }
+        // moov-aware expansion, streamed: the header can sit behind a `free` box
+        // far past any fixed probe window, so the walker keeps going until it sees
+        // `moov` (budget = moov end + first GOP) or `mdat` (index at EOF).
+        switch ctx.scanner.consume(data, chunkOffset: writeOffset) {
+        case .moovEnds(let moovEnd):
+            let dynamicTarget = moovEnd + (512 * 1024)
+            ctx.targetSize = min(max(ctx.targetSize, dynamicTarget), Self.maxAdaptivePreloadSize)
+        case .mdatBeforeMoov:
+            // Index at EOF: a prefix cannot decode this one. The head bytes are
+            // still worth keeping (the player needs them right after `moov`), and
+            // the tail is served by the proxy's suffix path.
+            break
+        case .needMore, .invalid:
+            break
         }
 
         let reachedLimit = ctx.currentOffset >= ctx.targetSize
