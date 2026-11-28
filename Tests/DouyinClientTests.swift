@@ -68,7 +68,7 @@ final class DouyinClientTests: XCTestCase {
           "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}}
         """.utf8)
         let content = try DouyinClient.content(fromDetail: body)
-        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
+        guard case .video(let url, _, _) = content else { return XCTFail("expected video") }
         XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=h264")
         XCTAssertFalse(url.absoluteString.contains("hevc.mp4"))
     }
@@ -81,7 +81,7 @@ final class DouyinClientTests: XCTestCase {
           "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}}
         """.utf8)
         let content = try DouyinClient.content(fromDetail: body)
-        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
+        guard case .video(let url, _, _) = content else { return XCTFail("expected video") }
         XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=default")
     }
 
