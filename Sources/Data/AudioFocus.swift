@@ -84,7 +84,7 @@ public enum AudioFocusReducer {
 
         case .pageChanged:
             // Paging is new playback intent in the zero-UI feed. Revoke the previous owner before the new cell has
-            // resolved its media, so a slow lease can never leave old BGM
+            // resolved its media, so a slow resolve can never leave old BGM
             // playing into the next page. Clearing sticky system reasons here
             // is what lets a swipe recover from a headphone disconnect or an
             // interruption that ended without `.shouldResume`.

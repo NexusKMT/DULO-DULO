@@ -116,7 +116,6 @@ final class DouyinClientTests: XCTestCase {
         XCTAssertNil(slides[2].motionUrl)
 
         XCTAssertEqual(music?.absoluteString, "https://lf3.douyinmusic.com/bgm.mp3")
-        XCTAssertEqual(content.signedUrls.count, 5) // 3 stills + 1 motion clip + track
     }
 
     /// The first slide has no usable URL and the second has no dimensions: the
@@ -177,21 +176,6 @@ final class DouyinClientTests: XCTestCase {
         assertFailure(.malformed) {
             try DouyinClient.content(fromDetail: Data())
         }
-    }
-
-    // MARK: - Expiry
-
-    func testExpiryComesFromSignedURL() throws {
-        let content = try DouyinClient.content(fromDetail: Self.videoDetail)
-        let expiresAt = try XCTUnwrap(content.expiresAt)
-
-        XCTAssertEqual(expiresAt.timeIntervalSince1970, 1_767_225_600, accuracy: 0.5)
-    }
-
-    func testExpiryIsNilWithoutXExpires() throws {
-        let content = try DouyinClient.content(fromDetail: Self.plainVideoDetail)
-
-        XCTAssertNil(content.expiresAt)
     }
 
     // MARK: - Request shape

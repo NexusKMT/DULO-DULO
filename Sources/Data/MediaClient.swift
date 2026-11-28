@@ -6,7 +6,7 @@ struct MediaException: Error {
     init(_ message: String) { self.message = message }
 }
 
-/// Reads the media manifest and mints media leases from the configured HTTP
+/// Reads the media manifest from the configured HTTP
 /// server. One shared URLSession for the process: Dulo has exactly one
 /// destination (the manifest server).
 struct MediaClient {

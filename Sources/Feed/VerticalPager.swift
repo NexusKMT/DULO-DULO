@@ -68,7 +68,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             collectionView.bounces = true
             collectionView.dataSource = coordinator
             collectionView.delegate = coordinator
-            collectionView.prefetchDataSource = coordinator
             collectionView.register(FeedVideoCell.self, forCellWithReuseIdentifier: FeedVideoCell.reuseId)
             collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 
@@ -88,7 +87,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             if lastReportedCount == 0 && itemCount > 0 {
                 lastReportedCount = itemCount
                 collectionView.reloadData()
-                coordinator?.preloadAhead(from: 0)
             } else if itemCount > lastReportedCount {
                 let startIndex = lastReportedCount
                 lastReportedCount = itemCount
@@ -325,7 +323,7 @@ struct VerticalPager: UIViewControllerRepresentable {
         /// transition to observe). Invalidated by `clearReadyState()`.
         private var pendingRevealFallback: Task<Void, Never>?
         private var revealSequence: UInt64 = 0
-        private var isRecoveringLease = false
+        private var isRecoveringPlayback = false
         /// Force re-resolves spent on this page. A failing rendition (or a dead
         /// URL) fails the same way every time, so the old unbounded retry turned
         /// one bad post into a resolve storm — visible in telemetry as hundreds of
@@ -424,7 +422,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             clearItemObservers()
             currentViewModel = nil
             currentStore = nil
-            isRecoveringLease = false
+            isRecoveringPlayback = false
             appliedRole = nil
 
             if !currentSlideUrls.isEmpty {
@@ -670,7 +668,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentItem = item
             currentViewModel = viewModel
             currentStore = store
-            let cachedLease = viewModel.cachedLease(for: item.video.id)
             // Item switch: resolve geometry synchronously. Deliberately only the
             // single-video surfaces: the gallery collection view may still hold the
             // *previous* item's slides, and the `.gallery` resolve branch re-modes
@@ -681,7 +678,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                 detachPlayer()
             }
             clearItemObservers()
-            isRecoveringLease = false
+            isRecoveringPlayback = false
             appliedRole = nil
             let streamId = item.streamId
             let video = item.video
@@ -689,16 +686,13 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentTask?.cancel()
             currentTask = Task { @MainActor [weak self] in
                 guard let self else { return }
-                var lease = cachedLease
-                if lease == nil || !lease!.isFresh() {
-                    let result = await viewModel.resolveMedia(id: video.id, force: false)
-                    if case .ready(let fresh) = result {
-                        lease = fresh
-                    }
-                }
-                guard self.currentItem?.streamId == streamId, let lease else { return }
+                // Force-latest: every landing page takes a fresh mint off the
+                // detail wire; nothing is remembered between landings.
+                let result = await viewModel.resolveMedia(id: video.id)
+                guard self.currentItem?.streamId == streamId,
+                      case .ready(let media) = result else { return }
 
-                switch lease.value {
+                switch media {
                 case .video(let playUrl, _, _):
                     self.cellMode = .video(playUrl: playUrl)
                     self.currentSlides = []
@@ -782,7 +776,7 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         private func handlePlaybackFailure(item: AVPlayerItem, videoId: String) {
-            guard !isRecoveringLease,
+            guard !isRecoveringPlayback,
                   observedItem === item,
                   currentItem?.video.id == videoId,
                   let viewModel = currentViewModel,
@@ -794,20 +788,20 @@ struct VerticalPager: UIViewControllerRepresentable {
                 return
             }
             playbackRecoveryAttempts += 1
-            isRecoveringLease = true
+            isRecoveringPlayback = true
             itemStatusObservation?.invalidate()
             itemStatusObservation = nil
 
             Task { @MainActor [weak self] in
-                defer { self?.isRecoveringLease = false }
+                defer { self?.isRecoveringPlayback = false }
                 let result = await viewModel.resolveMedia(id: videoId, force: true)
                 guard let self,
                       !Task.isCancelled,
                       self.currentItem?.video.id == videoId else { return }
 
                 switch result {
-                case .ready(let lease):
-                    if case .video(let playUrl, _, _) = lease.value {
+                case .ready(let media):
+                    if case .video(let playUrl, _, _) = media {
                         self.resolvedPlayUrl = playUrl
                         self.cellMode = .video(playUrl: playUrl)
                         self.refreshPlayback(store: store)
@@ -827,7 +821,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             gravity gravityOverride: AVLayerVideoGravity? = nil
         ) {
             guard let item = currentItem else { return }
-            // Every refresh is a transition (page change, role change, lease
+            // Every refresh is a transition (page change, role change, failure
             // recovery): re-derive this item's mode instead of trusting whatever
             // the previous page left on the surfaces.
             applyContentMode()
@@ -1051,7 +1045,7 @@ struct VerticalPager: UIViewControllerRepresentable {
     // MARK: - Coordinator
 
     @MainActor
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching {
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
         var store: FeedStreamStore
         var viewModel: FeedViewModel
         weak var controller: FeedCollectionViewController?
@@ -1108,31 +1102,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 return
             }
             feedCell.detachPlayer()
-        }
-
-        // MARK: - UICollectionViewDataSourcePrefetching
-
-        func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-            // Warm the two nearest upcoming pages here, not at settle. One cold
-            // page needs ~5s of first bytes (2.6-4.5s TTFB + transfer) on an edge
-            // that has not answered before, while a swipe lands in 2-3s; starting
-            // at finger-lift cannot close that gap on its own.
-            let upcoming = indexPaths
-                .map(\.item)
-                .filter { $0 >= 0 && $0 < store.items.count }
-                .sorted()
-            for index in upcoming.prefix(2) {
-                preloadPage(at: index)
-            }
-        }
-
-        func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-            for indexPath in indexPaths {
-                let index = indexPath.item
-                guard index >= 0, index < store.items.count else { continue }
-                let videoId = store.items[index].video.id
-                viewModel.cancelResolve(for: videoId)
-            }
         }
 
         // MARK: - Scroll & Single-Player Page Settling
@@ -1209,12 +1178,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 store.prewarmStreamId = newPrewarm
             }
             applyRolesIfChanged()
-
-            // The landing page starts fetching at finger-lift rather than at
-            // settle: that is the difference between a ~0.35s and a ~1.3s first
-            // frame when the page was not warmed ahead of time.
-            preloadPage(at: targetIndex)
-            preloadAhead(from: targetIndex)
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -1271,29 +1234,6 @@ struct VerticalPager: UIViewControllerRepresentable {
 
             store.appendNextIfNeeded(near: index)
             applyRolesIfChanged()
-            preloadAhead(from: index)
-        }
-
-        /// Resolve one page ahead of the swipe, so landing on it pays neither
-        /// the detail call nor the decode. Idempotent by construction: the
-        /// resolve is shared through the view model's in-flight map.
-        func preloadPage(at index: Int) {
-            guard index >= 0 && index < store.items.count else { return }
-            let videoId = store.items[index].video.id
-
-            Task { [weak viewModel] in
-                // Priority 1 for speculative background prewarming
-                _ = await viewModel?.resolveMedia(id: videoId, force: false, priority: 1)
-            }
-        }
-
-        /// Resolve lookahead for the next three pages: one detail call through
-        /// nec per page, deduplicated in-flight — cheap enough to run ahead of
-        /// a 2-3s swipe cadence.
-        func preloadAhead(from index: Int) {
-            preloadPage(at: index + 1)
-            preloadPage(at: index + 2)
-            preloadPage(at: index + 3)
         }
     }
 }

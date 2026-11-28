@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// Feed data and on-demand media leases. Port of the Android `DuloViewModel`.
+/// Feed data and on-demand media resolution. Port of the Android `DuloViewModel`.
 /// No player lives here: every feed page owns its own AVPlayer, so switching
 /// pages is a play/pause between prepared players.
 @MainActor
@@ -12,15 +12,11 @@ final class FeedViewModel: ObservableObject {
 
     private let client = MediaClient.shared
 
-    /// Main-actor access-order cache; it does not participate in SwiftUI state.
-    private let resolvedMediaCache = LeaseLruCache<ResolvedMedia>()
-
     /// One in-flight resolve per id; a force refresh replaces a pending
     /// request. Identity is tracked by request id because Swift's `Task` is a
     /// value type with no equality.
     private struct InFlight {
         let requestId: Int
-        let priority: Int
         let task: Task<MediaResolution, Never>
     }
 
@@ -44,11 +40,6 @@ final class FeedViewModel: ObservableObject {
 
     init() {
         loadFeed()
-    }
-
-    /// Initial lease for a page, if one is already cached and fresh.
-    func cachedLease(for id: String) -> Lease<ResolvedMedia>? {
-        resolvedMediaCache[id].flatMap { $0.isFresh() ? $0 : nil }
     }
 
     /// Loads or retries the video feed from the configured server.
@@ -99,35 +90,23 @@ final class FeedViewModel: ObservableObject {
         }
     }
 
-    /// Returns a fresh lease for `id`, resolving or renewing it on demand.
-    /// Concurrent callers share one request; `force` bypasses both the client
-    /// lease and the server cache (used after a CDN 403).
-    /// `priority`: 0 for VIP active playback, 1 for speculative background prewarm.
+    /// Resolves `id` into playable media. Concurrent callers share one request;
+    /// `force` replaces a pending one (used after a CDN failure, when the
+    /// pending answer may carry the same dead URL).
+    ///
+    /// Every call is a fresh mint through the detail wire: the client keeps no
+    /// cache and holds no opinion about how long a signed URL stays valid.
     @discardableResult
-    func resolveMedia(id: String, force: Bool = false, priority: Int = 0) async -> MediaResolution {
-        if !force, let cached = cachedLease(for: id) {
-            return .ready(cached)
-        }
+    func resolveMedia(id: String, force: Bool = false) async -> MediaResolution {
         if let pending = inFlight[id], !force {
-            if priority >= pending.priority {
-                return await pending.task.value
-            }
-            // VIP Promotion: promote pending preload task by issuing a priority 0 request
+            return await pending.task.value
         }
         let requestId = nextRequestId
         nextRequestId += 1
         let task = Task<MediaResolution, Never> {
-            // The app mints its own URLs now; there is no server to ask.
             do {
                 let content = try await DouyinClient.shared.content(for: id)
-                // Two signed-URL families rotate on the detail wire: the
-                // `tos-cn-*` family declares its lifetime as `x-expires`, the
-                // `zjcdn` family signs into the path and declares nothing. With
-                // no explicit expiry, lease conservatively: a URL that dies
-                // mid-lease surfaces as an item failure and force-resolves.
-                let expiresAt = content.expiresAt ?? Date().addingTimeInterval(30 * 60)
-                let lease = Lease(Self.media(from: content, id: id), expiresAt: expiresAt)
-                return .ready(lease)
+                return .ready(Self.media(from: content, id: id))
             } catch let failure as DouyinClient.Failure {
                 switch failure {
                 case .notFound:
@@ -141,13 +120,10 @@ final class FeedViewModel: ObservableObject {
                 return .transient
             }
         }
-        inFlight[id] = InFlight(requestId: requestId, priority: priority, task: task)
+        inFlight[id] = InFlight(requestId: requestId, task: task)
         let result = await task.value
         if inFlight[id]?.requestId == requestId {
             inFlight.removeValue(forKey: id)
-            if case .ready(let lease) = result {
-                resolvedMediaCache.put(key: id, lease: lease)
-            }
         }
         return result
     }
@@ -174,13 +150,6 @@ final class FeedViewModel: ObservableObject {
                     )
                 }
             )
-        }
-    }
-
-    /// Cancels any in-flight resolution for `id` when the page is scrolled away.
-    func cancelResolve(for id: String) {
-        if let pending = inFlight.removeValue(forKey: id) {
-            pending.task.cancel()
         }
     }
 }

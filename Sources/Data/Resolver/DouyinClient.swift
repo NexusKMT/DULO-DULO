@@ -22,30 +22,11 @@ struct ImageSlide: Equatable {
     let aspectRatio: Double?
 }
 
-extension MediaContent {
-    /// When the CDN-signed URLs inside this content stop working, read from the
-    /// `x-expires` query parameter Douyin puts on them.
-    ///
-    /// This is the earliest expiry across every URL in the content, because one
-    /// dead URL (a slide, the track) is enough to need a re-resolve.
-    /// `nil` when no URL carries `x-expires`: callers should then fall back to
-    /// their own horizon (30 minutes matches what Douyin signs for).
-    var expiresAt: Date? {
-        signedUrls.compactMap { douyinExpiry(of: $0) }.min()
-    }
-
-    /// Every URL that has to stay alive for this content to render.
-    var signedUrls: [URL] {
-        switch self {
-        case .video(let url, _, _):
-            return [url]
-        case .images(let slides, let music):
-            let stills = slides.map(\.imageUrl)
-            let motions = slides.compactMap(\.motionUrl)
-            return stills + motions + (music.map { [$0] } ?? [])
-        }
-    }
-}
+/// How long a freshly minted CDN URL stays valid is Douyin's business: the
+/// signed families rotate (some declare `x-expires`, some sign into the path
+/// and declare nothing), and the client never reads the difference. Every
+/// resolve is a fresh mint; a URL that dies mid-play is re-resolved by the
+/// caller's failure path.
 
 /// Resolves one Douyin aweme id into playable content, in-app.
 ///
@@ -151,8 +132,8 @@ struct DouyinClient {
         configuration.timeoutIntervalForRequest = requestTimeout
         configuration.timeoutIntervalForResource = requestTimeout * 2
         // The wire is the LAN route; the douyin-facing identity is Caddy's.
-        // Cookie-less and cache-less still: signed URLs expire, and a lease
-        // is only ever a fresh mint.
+        // Cookie-less and cache-less still: signed URLs expire, and every
+        // resolve is a fresh mint.
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpCookieStorage = nil
@@ -272,18 +253,6 @@ struct DouyinClient {
         let isH265: Bool
         let bitRate: Int64
     }
-}
-
-// MARK: - Expiry
-
-/// Reads Douyin's `x-expires` (epoch seconds) off a signed CDN URL.
-private func douyinExpiry(of url: URL) -> Date? {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          let raw = components.queryItems?.first(where: { $0.name == "x-expires" })?.value,
-          let seconds = Double(raw),
-          seconds.isFinite,
-          seconds > 0 else { return nil }
-    return Date(timeIntervalSince1970: seconds)
 }
 
 // MARK: - Wire format (private to this file)
