@@ -61,17 +61,23 @@ final class FeedViewModel: ObservableObject {
         }
     }
 
-    /// Index + first shard are all the first screen needs; the remaining 141
-    /// shards stream in behind the user and grow the queue pool in place.
+    /// Index + one shard are all the first screen needs; the remaining shards
+    /// stream in behind the user and grow the queue pool in place.
+    ///
+    /// Shards are order-independent 200-item bags, so the launch picks a random
+    /// one to start from: the queue's first round is a different pool every
+    /// launch, and the background stream follows in rotated order purely for
+    /// variety of what merges earliest.
     private func loadShardedFeed() async throws {
         let baseUrl = AppSettings.assetsBaseUrl
         let index = try await client.loadManifestIndex(baseUrl: baseUrl)
-        let first = try await client.loadShard(index.shards[0], baseUrl: baseUrl)
+        let start = Int.random(in: 0..<index.shards.count)
+        let first = try await client.loadShard(index.shards[start], baseUrl: baseUrl)
         guard !first.isEmpty else { throw MediaException("服务器目录中无可用视频") }
-        mergedShardPaths = [index.shards[0].p]
+        mergedShardPaths = [index.shards[start].p]
         videos = first
 
-        let remaining = Array(index.shards.dropFirst())
+        let remaining = Array(index.shards[(start + 1)...]) + Array(index.shards[..<start])
         Task { [weak self] in
             for shard in remaining {
                 guard let self, !Task.isCancelled else { return }
