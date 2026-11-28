@@ -79,6 +79,8 @@
 - 唯一接收端：`POST http://192.168.2.3:8082/api/telemetry`，Caddy 把 `req_body` 写进访问日志。
 - 单批 ≤ **200KB**（Caddy `request_body max_size 256KB` 的余量），请求体是 JSON 数组，
   每个元素就是本地 WAL 里的一条记录，原样拼装、不重复编码。
+- 合并窗口 10 秒（`submitDelay`）：实测 3 秒时 146 条事件发了 42 个 POST、中位 2.1KB，
+  约等于“一条一个请求”；10 秒后同样的流量约为 4 倍批量。
 - 本地 WAL：`Application Support/dev.dulo.telemetry/telemetry.wal`，帧格式
   `[uint32 长度][uint32 CRC-32][payload]`（大端）。追加走 `O_APPEND`+`fsync`，
   读时在第一个长度或 CRC 不匹配的帧处停止并裁掉尾巴——被 kill 撕开的只能是最后一帧。

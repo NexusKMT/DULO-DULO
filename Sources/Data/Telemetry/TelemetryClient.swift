@@ -134,7 +134,10 @@ final class TelemetryClient {
         /// `docs/TELEMETRY.md` §5: 200KB, leaving room under Caddy's 256KB cap.
         var batchByteLimit: Int = 200_000
         var retry: TelemetryRetryPolicy = TelemetryRetryPolicy()
-        var submitDelay: TimeInterval = 3
+        /// Coalescing window. Events arrive at ~2s intervals while the feed is
+        /// scrolling, so a 3s debounce produced one POST per event; 10s keeps a
+        /// batch at several records without delaying a real session's upload.
+        var submitDelay: TimeInterval = 10
         var drainDelay: TimeInterval = 1
         var consentKey: String = "dev.dulo.telemetry.consent"
 
