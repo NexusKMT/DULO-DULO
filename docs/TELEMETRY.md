@@ -21,7 +21,7 @@
                   "bytes": "0", "duration.ms": 12.5 },
   "resource": { "service.name": "dev.dulo.player", "service.version": "v0.3.0 (6)",
                 "os.name": "ios", "os.version": "15.8.8", "device.model": "iPhone8,2" },
-  "scope": { "name": "dulo.telemetry", "version": "1-0-0" },
+  "scope": { "name": "dulo.telemetry", "version": "1-0-1" },
   "session": { "id": "<uuid>", "launch_seq": 12 },
   "body": "可选的人读文本"
 }
@@ -47,6 +47,7 @@
 | `dulo.first_frame` | 9 | `duration.ms`、`cache.tier`、`cache.hit`、`trigger`(swipe/settle) |
 | `dulo.stall` | 13 | `duration.ms`、`reason`(buffer)、`sample_rate` |
 | `dulo.playback.interrupt` | 9 | `reason`(audio/route/background) |
+| `dulo.playback.error` | 17 | `error.domain`(CoreMediaErrorDomain/NSOSStatusErrorDomain/NSURLErrorDomain/AVFoundationErrorDomain/other)、`error.status`(int)、`rendition.host`(colds/api_play/other)；每个 item 只发首次 |
 | `dulo.metrickit.report` | 9 | `payload.kind`(metric/diagnostic)、`payload.bytes`、`payload.truncated`；原始 JSON 在 `body`，截断到 16k 字符 |
 
 **不喜欢**不发事件：`POST /dislike/{id}` 本身就是要留下的记录，再发一条遥测只是重复。
@@ -61,7 +62,7 @@
 
 ## 3. 演进（已实现）
 
-- `scope.version` 用 `MODEL-REVISION-ADDITION`（当前 `1-0-0`）。
+- `scope.version` 用 `MODEL-REVISION-ADDITION`（当前 `1-0-1`）。
 - 只允许增可选字段与枚举扩张；删字段、改类型、改语义必须升 MODEL。
 - 消费端必须忽略未知字段与未知枚举值；事件名不复用、不 `_v2` 改名。
 

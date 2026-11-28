@@ -112,7 +112,7 @@ public final class FeedPlayerPool {
                 }
             }
 
-            AVTelemetryTracker.shared.bindItem(item, for: videoId)
+            AVTelemetryTracker.shared.bindItem(item, for: videoId, host: url.host)
             player.replaceCurrentItem(with: item)
 
             if !hasRegisteredDecoder {

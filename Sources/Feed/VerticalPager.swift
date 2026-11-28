@@ -333,6 +333,12 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var pendingRevealFallback: Task<Void, Never>?
         private var revealSequence: UInt64 = 0
         private var isRecoveringLease = false
+        /// Force re-resolves spent on this page. A failing rendition (or a dead
+        /// URL) fails the same way every time, so the old unbounded retry turned
+        /// one bad post into a resolve storm — visible in telemetry as hundreds of
+        /// `dulo.resolve` for a handful of frames.
+        private var playbackRecoveryAttempts = 0
+        private static let maxPlaybackRecoveryAttempts = 2
         private(set) var appliedRole: CellRole?
 
         private var currentSlides: [GallerySlide] = []
@@ -720,6 +726,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             // Item switch: readiness is bound to the outgoing item's identity.
             if currentItem?.streamId != item.streamId {
                 clearReadyState()
+                playbackRecoveryAttempts = 0
             }
             currentItem = item
             currentViewModel = viewModel
@@ -906,6 +913,14 @@ struct VerticalPager: UIViewControllerRepresentable {
                   currentItem?.video.id == videoId,
                   let viewModel = currentViewModel,
                   let store = currentStore else { return }
+            guard playbackRecoveryAttempts < Self.maxPlaybackRecoveryAttempts else {
+                // Give up on this page: keep the cover, stop the storm.
+                clearReadyState()
+                singlePlayerView.alpha = 0.0
+                singleCoverImageView.isHidden = false
+                return
+            }
+            playbackRecoveryAttempts += 1
             isRecoveringLease = true
             itemStatusObservation?.invalidate()
             itemStatusObservation = nil

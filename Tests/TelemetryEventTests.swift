@@ -44,7 +44,7 @@ final class TelemetryEventTests: XCTestCase {
 
         let scope = try XCTUnwrap(json["scope"] as? [String: Any])
         XCTAssertEqual(scope["name"] as? String, "dulo.telemetry")
-        XCTAssertEqual(scope["version"] as? String, "1-0-0")
+        XCTAssertEqual(scope["version"] as? String, "1-0-1")
 
         let session = try XCTUnwrap(json["session"] as? [String: Any])
         XCTAssertNotNil(session["id"] as? String)
@@ -77,6 +77,29 @@ final class TelemetryEventTests: XCTestCase {
             XCTAssertFalse(name.contains(" "), "\(name) must not be a sentence")
         }
         XCTAssertEqual(Set(names).count, names.count)
+    }
+
+    /// A black page must be explainable from one event: Apple's own domain/status
+    /// plus a whitelisted host, never the URL (§4).
+    func testPlaybackErrorKeepsDomainStatusAndHost() throws {
+        let event = Telemetry.playbackError(domain: .osStatus, status: -12881, host: .colds)
+        let json = try object(event)
+        XCTAssertEqual(json["eventName"] as? String, "dulo.playback.error")
+        XCTAssertEqual(json["severityNumber"] as? Int, 17)
+
+        let attributes = try XCTUnwrap(json["attributes"] as? [String: Any])
+        XCTAssertEqual(attributes["error.domain"] as? String, "NSOSStatusErrorDomain")
+        XCTAssertEqual(attributes["error.status"] as? String, "-12881")
+        XCTAssertEqual(attributes["rendition.host"] as? String, "colds")
+    }
+
+    func testRenditionHostAndDomainAreWhitelists() {
+        XCTAssertEqual(Telemetry.RenditionHost(host: "v26-colds.douyinvod.com"), .colds)
+        XCTAssertEqual(Telemetry.RenditionHost(host: "api-play.amemv.com"), .apiPlay)
+        XCTAssertEqual(Telemetry.RenditionHost(host: "127.0.0.1"), .other)
+        XCTAssertEqual(Telemetry.RenditionHost(host: nil), .other)
+        XCTAssertEqual(Telemetry.PlaybackErrorDomain(raw: "CoreMediaErrorDomain"), .coreMedia)
+        XCTAssertEqual(Telemetry.PlaybackErrorDomain(raw: "BrandNewErrorDomain"), .other)
     }
 
     func testStallIsAWarningAndSamplingRateIsOptional() throws {

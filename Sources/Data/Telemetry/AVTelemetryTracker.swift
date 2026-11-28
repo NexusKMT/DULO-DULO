@@ -28,7 +28,13 @@ public final class AVTelemetryTracker: ObservableObject {
     @Published public private(set) var activeDecoderCount: Int = 0
 
     private var trackingSessions: [String: SessionState] = [:]
-    private var itemObservers: [ObjectIdentifier: String] = [:]
+    /// Only what the error log needs: which session owns the item, and where
+    /// the bytes were supposed to come from.
+    private var itemObservers: [ObjectIdentifier: ItemBinding] = [:]
+    private struct ItemBinding {
+        let videoId: String
+        let host: Telemetry.RenditionHost
+    }
     private let lock = NSLock()
 
     private struct SessionState {
@@ -128,9 +134,14 @@ public final class AVTelemetryTracker: ObservableObject {
     }
 
     /// Binds an active AVPlayerItem to its videoId for access log event routing.
-    public func bindItem(_ item: AVPlayerItem, for videoId: String) {
+    /// `host` is the upstream host from before the local proxy rewrite; a local
+    /// `127.0.0.1` asset URL says nothing about the rendition behind it.
+    public func bindItem(_ item: AVPlayerItem, for videoId: String, host: String? = nil) {
         lock.lock()
-        itemObservers[ObjectIdentifier(item)] = videoId
+        itemObservers[ObjectIdentifier(item)] = ItemBinding(
+            videoId: videoId,
+            host: Telemetry.RenditionHost(host: host)
+        )
         lock.unlock()
     }
 
@@ -185,10 +196,12 @@ public final class AVTelemetryTracker: ObservableObject {
               let lastEvent = accessLog.events.last else { return }
 
         lock.lock()
-        guard let videoId = itemObservers[ObjectIdentifier(item)], var session = trackingSessions[videoId] else {
+        guard let binding = itemObservers[ObjectIdentifier(item)],
+              var session = trackingSessions[binding.videoId] else {
             lock.unlock()
             return
         }
+        let videoId = binding.videoId
 
         session.telemetry.numberOfStalls = lastEvent.numberOfStalls
         session.telemetry.observedBitrateKbps = lastEvent.observedBitrate / 1000.0
@@ -220,16 +233,27 @@ public final class AVTelemetryTracker: ObservableObject {
               let lastEvent = errorLog.events.last else { return }
 
         lock.lock()
-        guard let videoId = itemObservers[ObjectIdentifier(item)], var session = trackingSessions[videoId] else {
+        guard let binding = itemObservers[ObjectIdentifier(item)],
+              var session = trackingSessions[binding.videoId] else {
             lock.unlock()
             return
         }
-
+        // AVPlayer appends an error-log event on every retry; only the first one
+        // per item is news, the rest are the same failure repeated.
+        let isFirstError = !session.telemetry.hasPlaybackFailed
         session.telemetry.hasPlaybackFailed = true
         session.telemetry.lastError = "\(lastEvent.errorDomain) (\(lastEvent.errorStatusCode))"
-        trackingSessions[videoId] = session
+        trackingSessions[binding.videoId] = session
         let snapshot = session.telemetry
         lock.unlock()
+
+        if isFirstError {
+            TelemetryClient.shared.record(Telemetry.playbackError(
+                domain: Telemetry.PlaybackErrorDomain(raw: lastEvent.errorDomain),
+                status: lastEvent.errorStatusCode,
+                host: binding.host
+            ))
+        }
 
         Task { @MainActor in
             self.latestTelemetry = snapshot
@@ -239,10 +263,12 @@ public final class AVTelemetryTracker: ObservableObject {
     @objc private func handlePlaybackStalled(_ notification: Notification) {
         guard let item = notification.object as? AVPlayerItem else { return }
         lock.lock()
-        guard let videoId = itemObservers[ObjectIdentifier(item)], var session = trackingSessions[videoId] else {
+        guard let binding = itemObservers[ObjectIdentifier(item)],
+              var session = trackingSessions[binding.videoId] else {
             lock.unlock()
             return
         }
+        let videoId = binding.videoId
         session.telemetry.numberOfStalls += 1
         if session.stallStartedAt == nil {
             session.stallStartedAt = CACurrentMediaTime()

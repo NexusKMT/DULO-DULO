@@ -125,6 +125,54 @@ final class DouyinClientTests: XCTestCase {
         }
     }
 
+    // MARK: - Rendition choice
+    //
+    // Production payloads are H.265-only: 39/39 sampled posts carried no H.264
+    // entry in `bit_rate`, only the separate `play_addr_h264`. Sorting H.265 last
+    // therefore still returned HEVC, which is what these three cases pin down.
+
+    func testH265OnlyRenditionsFallBackToH264Address() throws {
+        let body = Data("""
+        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{
+          "width":1080,"height":1920,
+          "bit_rate":[{"gear_name":"adapt_540_1","bit_rate":1087191,"is_h265":1,
+                       "play_addr":{"url_list":["https://v26-colds.douyinvod.com/hevc.mp4"]}}],
+          "play_addr_h264":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=h264"]},
+          "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}]}
+        """.utf8)
+        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
+        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
+        XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=h264")
+        XCTAssertFalse(url.absoluteString.contains("hevc.mp4"))
+    }
+
+    func testH265OnlyWithoutH264AddressFallsBackToPlayAddr() throws {
+        let body = Data("""
+        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{
+          "bit_rate":[{"bit_rate":500000,"is_h265":1,
+                       "play_addr":{"url_list":["https://v26-colds.douyinvod.com/hevc.mp4"]}}],
+          "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}]}
+        """.utf8)
+        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
+        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
+        XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=default")
+    }
+
+    func testHighestBitrateH264BeatsHigherBitrateH265() throws {
+        let body = Data("""
+        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{
+          "bit_rate":[
+            {"bit_rate":2800000,"is_h265":1,"play_addr":{"url_list":["https://v3.douyinvod.com/hevc-2k.mp4"]}},
+            {"bit_rate":1800000,"is_h265":0,"play_addr":{"url_list":["https://v3.douyinvod.com/h264-1080.mp4"]}},
+            {"bit_rate":900000,"is_h265":0,"play_addr":{"url_list":["https://v3.douyinvod.com/h264-720.mp4"]}}
+          ],
+          "play_addr":{"url_list":["https://v3.douyinvod.com/play-fallback.mp4"]}}}]}
+        """.utf8)
+        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
+        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
+        XCTAssertEqual(url.absoluteString, "https://v3.douyinvod.com/h264-1080.mp4")
+    }
+
     // MARK: - Expiry
 
     func testExpiryComesFromSignedURL() throws {

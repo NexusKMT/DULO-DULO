@@ -87,6 +87,40 @@ enum Telemetry {
         case background
     }
 
+    /// Where the bytes came from, as a whitelist (§4): a raw host string is a
+    /// content fingerprint, a three-value enum is a dimension.
+    enum RenditionHost: String {
+        case colds
+        case apiPlay = "api_play"
+        case other
+
+        init(host: String?) {
+            guard let host = host?.lowercased() else { self = .other; return }
+            if host.contains("-colds") {
+                self = .colds
+            } else if host.contains("api-play") {
+                self = .apiPlay
+            } else {
+                self = .other
+            }
+        }
+    }
+
+    /// `AVPlayerItemErrorLogEvent.errorDomain` is an Apple-internal string; the
+    /// enum keeps the dimension small across OS versions even if the spelling
+    /// drifts, and `.other` carries the fact that it drifted.
+    enum PlaybackErrorDomain: String {
+        case coreMedia = "CoreMediaErrorDomain"
+        case osStatus = "NSOSStatusErrorDomain"
+        case urlLoading = "NSURLErrorDomain"
+        case avFoundation = "AVFoundationErrorDomain"
+        case other
+
+        init(raw: String) {
+            self = PlaybackErrorDomain(rawValue: raw) ?? .other
+        }
+    }
+
     // MARK: Session
 
     static func sessionStart(coldStart: Bool) -> TelemetryEvent {
@@ -196,6 +230,25 @@ enum Telemetry {
             eventName: "dulo.playback.interrupt",
             severity: .info,
             attributes: ["reason": .string(reason.rawValue)]
+        )
+    }
+
+    /// The one event that explains a black page: AVFoundation's own error log.
+    /// `status` is the OSStatus/URLError code as-is — it is the only low-cardinality
+    /// integer that tells an unsupported stream apart from a dead CDN route.
+    static func playbackError(
+        domain: PlaybackErrorDomain,
+        status: Int,
+        host: RenditionHost
+    ) -> TelemetryEvent {
+        TelemetryEvent(
+            eventName: "dulo.playback.error",
+            severity: .error,
+            attributes: [
+                "error.domain": .string(domain.rawValue),
+                "error.status": .int(status),
+                "rendition.host": .string(host.rawValue)
+            ]
         )
     }
 

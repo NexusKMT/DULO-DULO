@@ -258,7 +258,13 @@ struct DouyinClient {
         return Double(width) / Double(height)
     }
 
-    /// Highest-bitrate non-H.265 rendition, else `video.play_addr`.
+    /// Highest-bitrate **H.264** rendition, then `play_addr_h264`, then `play_addr`.
+    ///
+    /// Never an H.265 URL. Every payload inspected in production (39/39) exposes an
+    /// H.265-only `bit_rate` list, so "sort H.265 last" silently handed HEVC to a
+    /// fleet whose hardware policy is H.264; the post then failed to play and the
+    /// pager re-resolved it forever. `play_addr_h264` was there the whole time and
+    /// was never read.
     private static func playURL(of video: Video) -> URL? {
         let renditions: [Rendition] = (video.bitRate ?? []).compactMap { stream -> Rendition? in
             guard let raw = stream.playAddr?.urlList?.first,
@@ -271,12 +277,11 @@ struct DouyinClient {
                 bitRate: stream.bitRate ?? 0
             )
         }
-        let ordered = renditions.sorted { lhs, rhs in
-            if lhs.isH265 != rhs.isH265 { return !lhs.isH265 }
-            if lhs.bitRate != rhs.bitRate { return lhs.bitRate > rhs.bitRate }
-            return lhs.url.absoluteString < rhs.url.absoluteString
+        let h264 = renditions.filter { !$0.isH265 }
+        if let best = h264.max(by: { $0.bitRate < $1.bitRate }) { return best.url }
+        if let raw = video.playAddrH264?.urlList?.first, !raw.isEmpty, let url = URL(string: raw) {
+            return url
         }
-        if let best = ordered.first { return best.url }
         guard let raw = video.playAddr?.urlList?.first, !raw.isEmpty else { return nil }
         return URL(string: raw)
     }
@@ -362,6 +367,9 @@ private struct Video: Decodable {
     let height: Int?
     let bitRate: [BitRate]?
     let playAddr: URLList?
+    /// H.264 address. Present on every payload inspected, including the ones whose
+    /// `bit_rate` list is H.265-only.
+    let playAddrH264: URLList?
     let originCover: URLList?
     let dynamicCover: URLList?
     let cover: URLList?
@@ -372,6 +380,7 @@ private struct Video: Decodable {
         height = container.lenientInt(.height)
         bitRate = try? container.decode([BitRate].self, forKey: .bitRate)
         playAddr = try? container.decode(URLList.self, forKey: .playAddr)
+        playAddrH264 = try? container.decode(URLList.self, forKey: .playAddrH264)
         originCover = try? container.decode(URLList.self, forKey: .originCover)
         dynamicCover = try? container.decode(URLList.self, forKey: .dynamicCover)
         cover = try? container.decode(URLList.self, forKey: .cover)
@@ -381,6 +390,7 @@ private struct Video: Decodable {
         case width, height, cover
         case bitRate = "bit_rate"
         case playAddr = "play_addr"
+        case playAddrH264 = "play_addr_h264"
         case originCover = "origin_cover"
         case dynamicCover = "dynamic_cover"
     }
