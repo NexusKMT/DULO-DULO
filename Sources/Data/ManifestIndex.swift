@@ -25,6 +25,23 @@ struct ShardRef: Decodable {
     let n: Int
 }
 
+/// One entry of a shard: the identity the feed plays, nothing else.
+struct ManifestItem: Decodable {
+    let title: String
+    let id: String
+    /// width / height, written by `build_manifest.py`; nil for 图文 and older catalogs.
+    let ar: Double?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        ar = try? c.decodeIfPresent(Double.self, forKey: .ar)
+    }
+
+    private enum CodingKeys: String, CodingKey { case title, id, ar }
+}
+
 /// `GET /s/<build>/00000.json`.
 struct ManifestShard: Decodable {
     let items: [ManifestItem]
