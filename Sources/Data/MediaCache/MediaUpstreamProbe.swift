@@ -120,7 +120,6 @@ final class MediaUpstreamChoiceStore {
 
     private let lock = NSLock()
     private var edges: [String: URL] = [:]
-    private var reported = Set<String>()
     private var order: [String] = []
     private let capacity = 256
 
@@ -138,22 +137,10 @@ final class MediaUpstreamChoiceStore {
         if order.count > capacity {
             let evicted = order.removeFirst()
             edges.removeValue(forKey: evicted)
-            reported.remove(evicted)
         }
     }
 
-    /// True the first time a race result is seen for this signature, so a video
-    /// streamed in ten ranges still reports one `dulo.upstream.choice`.
-    func takeReportSlot(for signed: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if reported.contains(signed) { return false }
-        reported.insert(signed)
-        return true
-    }
-
-    /// Races the URL's lines (once per signature), remembers the winner, and
-    /// reports it the first time this signature is seen.
+    /// Races the URL's lines, and remembers the winning edge for the signature.
     @discardableResult
     static func probeAndRemember(url: URL) -> MediaUpstreamProbe.Winner? {
         let signed = url.absoluteString
@@ -161,13 +148,6 @@ final class MediaUpstreamChoiceStore {
             return nil
         }
         shared.remember(winner.url, for: signed)
-        if shared.takeReportSlot(for: signed) {
-            TelemetryClient.shared.record(Telemetry.upstreamChoice(
-                line: MediaUpstreamResolver.line(of: winner.url),
-                winner: winner.url == url ? .primary : .variant,
-                ttfbMs: winner.latencyMs
-            ))
-        }
         return winner
     }
 

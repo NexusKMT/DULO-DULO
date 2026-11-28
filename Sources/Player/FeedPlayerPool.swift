@@ -31,8 +31,6 @@ public final class FeedPlayerPool {
         public private(set) var currentVideoId: String?
         public private(set) var currentPlayUrl: String?
 
-        private var hasRegisteredDecoder = false
-
         public func setMuted(_ muted: Bool) {
             player.isMuted = muted
             player.volume = muted ? 0.0 : 1.0
@@ -112,13 +110,7 @@ public final class FeedPlayerPool {
                 }
             }
 
-            AVTelemetryTracker.shared.bindItem(item, for: videoId, host: url.host)
             player.replaceCurrentItem(with: item)
-
-            if !hasRegisteredDecoder {
-                hasRegisteredDecoder = true
-                AVTelemetryTracker.shared.registerActiveDecoder()
-            }
 
             if autoplay {
                 player.play()
@@ -142,15 +134,7 @@ public final class FeedPlayerPool {
             let hadItem = player.currentItem != nil
             player.pause()
             if hadItem { FeedPlayerPool.noteSlotClear() }
-            if let item = player.currentItem {
-                AVTelemetryTracker.shared.unbindItem(item)
-            }
             player.replaceCurrentItem(with: nil) // Immediately release VTDecompressionSession to mediaserverd!
-
-            if hasRegisteredDecoder {
-                hasRegisteredDecoder = false
-                AVTelemetryTracker.shared.unregisterActiveDecoder()
-            }
         }
 
         deinit {

@@ -28,14 +28,12 @@ public/manifest.json               保留：分片不可用时整份回退
 - 重复：一轮内零重复（置换，不是独立抽样）；跨轮才可能重复。`mergedShardPaths`
   保证同一片不会并入两次；`stamp` 变了应当重建队列而不是拼接。
 - 失败：index 取不到、版本不是 2、或第 0 片为空 → 回退整份 `manifest.json`。
-- 遥测：分片模式下 `dulo.manifest.fetch` 只记 index 一次（`bytes` 为索引大小），
-  分片本身不逐条上报，避免每会话 142 条。
 
 ## 生成
 
 ```bash
 cd ~/dulo
-python3 build_shards.py --catalog catalog.jsonl --public /srv/dulo-static/public
+python3 build_shards.py --catalog catalog.jsonl --public stage
 ```
 
 脚本复用 `build_manifest.build()`，因此顺序、字段、`ar` 的取舍与整份清单完全一致；

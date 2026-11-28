@@ -84,16 +84,7 @@ final class FeedViewModel: ObservableObject {
     /// shards stream in behind the user and grow the queue pool in place.
     private func loadShardedFeed() async throws {
         let baseUrl = AppSettings.assetsBaseUrl
-        let span = Signposts.beginManifestFetch()
-        let started = Date()
-        let (index, indexBytes) = try await client.loadManifestIndex(baseUrl: baseUrl)
-        Signposts.endManifestFetch(span)
-        TelemetryClient.shared.record(Telemetry.manifestFetch(
-            status: 200,
-            bytes: indexBytes,
-            durationMs: Date().timeIntervalSince(started) * 1000,
-            cacheState: .network
-        ))
+        let index = try await client.loadManifestIndex(baseUrl: baseUrl)
         let first = try await client.loadShard(index.shards[0], baseUrl: baseUrl)
         guard !first.isEmpty else { throw MediaException("服务器目录中无可用视频") }
         mergedShardPaths = [index.shards[0].p]
@@ -142,61 +133,29 @@ final class FeedViewModel: ObservableObject {
         }
         let requestId = nextRequestId
         nextRequestId += 1
-        let span = Signposts.beginResolve()
         let task = Task<MediaResolution, Never> {
-            defer { Signposts.endResolve(span) }
             // The app mints its own URLs now; there is no server to ask.
             do {
                 let content = try await DouyinClient.shared.content(for: id)
-                // Cache hits never get here, so `duration.ms` is always a real
-                // network resolve — counting hits as latency is how dashboards lie.
-                TelemetryClient.shared.record(Telemetry.resolve(
-                    durationMs: span.elapsedMs,
-                    renditions: Self.renditionCount(of: content),
-                    transport: .webDetail
-                ))
                 let lease = Lease(Self.media(from: content, id: id), expiresAt: Self.expiry(of: content))
                 ResolvedLeaseStore.shared.store(lease.value, for: id, expiresAt: lease.expiresAt)
                 return .ready(lease)
             } catch let failure as DouyinClient.Failure {
-                let resolution: MediaResolution
-                let mapped: (Telemetry.ResolveFailure, Int?)
                 switch failure {
                 case .notFound:
                     // A post that vanished must not keep replaying from disk.
                     ResolvedLeaseStore.shared.forget(id)
-                    resolution = .notFound
-                    mapped = (.notFound, nil)
+                    return .notFound
                 case .network:
-                    resolution = .networkFailure
-                    mapped = (.network, nil)
+                    return .networkFailure
                 case .http(let statusCode):
-                    resolution = .httpFailure(statusCode: statusCode)
-                    mapped = (.http, statusCode)
+                    return .httpFailure(statusCode: statusCode)
                 case .malformed:
-                    resolution = .invalidResponse
-                    mapped = (.invalidResponse, nil)
+                    return .invalidResponse
                 }
-                TelemetryClient.shared.record(Telemetry.resolve(
-                    durationMs: span.elapsedMs,
-                    renditions: 0,
-                    status: mapped.1,
-                    failure: mapped.0
-                ))
-                return resolution
             } catch is CancellationError {
-                TelemetryClient.shared.record(Telemetry.resolve(
-                    durationMs: span.elapsedMs,
-                    renditions: 0,
-                    failure: .cancelled
-                ))
                 return .cancelled
             } catch {
-                TelemetryClient.shared.record(Telemetry.resolve(
-                    durationMs: span.elapsedMs,
-                    renditions: 0,
-                    failure: .internalFailure
-                ))
                 return .internalFailure
             }
         }
@@ -234,17 +193,6 @@ final class FeedViewModel: ObservableObject {
                     )
                 }
             )
-        }
-    }
-
-    /// How many playable surfaces the resolve produced: one video, or one per
-    /// slide. A number, not a list — the ids stay out of telemetry (§4).
-    private static func renditionCount(of content: MediaContent) -> Int {
-        switch content {
-        case .video:
-            return 1
-        case .images(let slides, _):
-            return max(1, slides.count)
         }
     }
 

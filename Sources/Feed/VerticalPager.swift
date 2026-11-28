@@ -583,11 +583,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                   singlePlayerView.playerLayer.player === slot.player,
                   singlePlayerView.playerLayer.isReadyForDisplay,
                   let item = slot.player.currentItem else { return }
-            let isFirstReveal = readyItem !== item
             readyItem = item
-            if isFirstReveal, let vid = currentItem?.video.id {
-                AVTelemetryTracker.shared.recordReadyForDisplay(for: vid)
-            }
             revealReadyLayer()
         }
 
@@ -1075,11 +1071,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                         )
                     }
                     attach(slot: slot)
-                    // Same identity rule as the reveal path: a bare flag here can
-                    // still be the replaced item's readiness.
-                    if isLayerReady(for: slot.player) {
-                        AVTelemetryTracker.shared.recordReadyForDisplay(for: item.video.id)
-                    }
                     FeedPlayerPool.shared.ensurePlaying(slot: slot, streamId: item.streamId)
 
                 case .prewarm:
@@ -1542,17 +1533,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             applyRolesIfChanged()
         }
 
-        /// `cachedBytes > 0` reported an L2 hit for a one-byte file, which is how a
-        /// page that still had to fetch 120MB looked like a cache hit. FULL means the
-        /// file is complete; PARTIAL means the player will still wait on the network.
-        static func cacheState(for videoId: String) -> (tier: String, hit: Bool) {
-            guard let meta = MediaCacheStorage.shared.metadata(for: "k_\(videoId)"),
-                  meta.cachedBytes > 0 else {
-                return ("WAN_CDN", false)
-            }
-            return meta.isComplete ? ("L2_FULL", true) : ("L2_PARTIAL", false)
-        }
-
         func scrollViewWillEndDragging(
             _ scrollView: UIScrollView,
             withVelocity velocity: CGPoint,
@@ -1566,13 +1546,6 @@ struct VerticalPager: UIViewControllerRepresentable {
 
             let velocityY = abs(velocity.y)
             let targetItem = store.items[targetIndex]
-            let videoId = targetItem.video.id
-            let cacheState = Self.cacheState(for: videoId)
-            AVTelemetryTracker.shared.recordSwipeTrigger(
-                for: videoId,
-                cacheTier: cacheState.tier,
-                isCacheHit: cacheState.hit
-            )
             if ExperimentVariant.stickyPrewarmEnabled {
                 let newDirection: PrewarmDirection = targetIndex < prewarmAnchorIndex ? .previous : .next
                 let oldDirection = prewarmDirection
@@ -1686,13 +1659,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 // closes the window where slow media resolution leaves stale
                 // gallery BGM playing under the next page.
                 FeedPlayerPool.shared.handlePageChanged()
-                let videoId = store.items[index].video.id
-                let cacheState = Self.cacheState(for: videoId)
-                AVTelemetryTracker.shared.recordPageSettled(
-                    for: videoId,
-                    cacheTier: cacheState.tier,
-                    isCacheHit: cacheState.hit
-                )
             }
             store.visibleStreamIds = [targetId]
             let nextIndex = index + 1

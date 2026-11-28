@@ -7,7 +7,6 @@ public enum ExperimentVariant: String, CaseIterable {
     case control
     case sticky
 
-    public static let experimentID = "production-sticky"
     private static let launchSeqKey = "dulo.launchSeq"
 
     /// Set before `LocalMediaProxyServer.shared.start()`, because that is the
@@ -50,14 +49,4 @@ public enum ExperimentVariant: String, CaseIterable {
 
     /// Kept so audio routing is clean.
     public static var audioFixEnabled: Bool { false }
-
-    public static var telemetryFields: [String: Any] {
-        [
-            "experiment_id": experimentID,
-            "experiment_variant": current.rawValue,
-            "launch_seq": launchSeq,
-            "experiment_sticky_prewarm": stickyPrewarmEnabled,
-            "prewarm_threshold_pages": stickyPrewarmEnabled ? PrewarmPolicy.enterThreshold : 0.0
-        ]
-    }
 }

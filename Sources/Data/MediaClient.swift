@@ -33,7 +33,7 @@ struct MediaClient {
 
     /// Fetches `manifest.index.json`. Deliberately not cached: 7 KB revalidated on
     /// every launch is cheaper than reasoning about a stale table of contents.
-    func loadManifestIndex(baseUrl: String) async throws -> (index: ManifestIndex, bytes: Int) {
+    func loadManifestIndex(baseUrl: String) async throws -> ManifestIndex {
         let base = try Self.serverBase(baseUrl)
         let url = base.appendingPathComponent("manifest.index.json")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -44,7 +44,7 @@ struct MediaClient {
         }
         let index = try JSONDecoder().decode(ManifestIndex.self, from: data)
         guard index.isUsable else { throw MediaException("分片索引版本不支持") }
-        return (index, data.count)
+        return index
     }
 
     /// Fetches one shard and returns its items in manifest order.
@@ -87,16 +87,10 @@ struct MediaClient {
     /// Revalidation is ours, not URLSession's: `.reloadRevalidatingCacheData` is
     /// documented as unimplemented, and a 6.8MB body is over URLCache's 5% disk
     /// rule anyway. The body + sidecar live in `ManifestCache`.
-    ///
-    /// Telemetry (`docs/TELEMETRY.md`): one `dulo.manifest.fetch` record per call,
-    /// with `cache.state` distinguishing network from 304 from disk fallback, so a
-    /// free revalidation is never averaged into network latency.
     func listVideos(baseUrl: String, cache: ManifestCache = .standard()) async throws -> [VideoItem] {
         let base = try Self.serverBase(baseUrl)
         let manifestUrl = base.appendingPathComponent("manifest.json")
         let meta = cache.sidecar
-        let span = Signposts.beginManifestFetch()
-        defer { Signposts.endManifestFetch(span) }
 
         var request = URLRequest(url: manifestUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "GET"
@@ -112,21 +106,17 @@ struct MediaClient {
             data = body
             http = response as? HTTPURLResponse
         } catch {
-            Self.record(status: nil, bytes: 0, cacheState: .network, failure: .from(error), span: span)
             throw error
         }
 
         switch http?.statusCode ?? 0 {
         case 304:
             guard let cached = cache.validatedBody() else {
-                Self.record(status: 304, bytes: 0, cacheState: .disk, failure: .http, span: span)
                 throw MediaException("媒体清单缓存不可用")
             }
-            let items = try await Self.decode(cached, status: 304, cacheState: .notModified, bytes: 0, span: span)
-            Signposts.emit(.manifestNotModified)
-            return items
+            return try await Self.decode(cached)
         case 200:
-            let items = try await Self.decode(data, status: 200, cacheState: .network, bytes: data.count, span: span)
+            let items = try await Self.decode(data)
             // Decode before storing: a malformed payload must not evict a working cache.
             try? cache.store(
                 body: data,
@@ -136,58 +126,19 @@ struct MediaClient {
             return items
         default:
             if let cached = cache.validatedBody() {
-                return try await Self.decode(
-                    cached,
-                    status: http?.statusCode,
-                    cacheState: .disk,
-                    bytes: 0,
-                    span: span,
-                    failure: .http
-                )
+                return try await Self.decode(cached)
             }
-            Self.record(status: http?.statusCode, bytes: 0, cacheState: .network, failure: .http, span: span)
             throw MediaException("获取媒体清单异常: HTTP \(http?.statusCode ?? 0)")
         }
     }
 
-    private static func record(
-        status: Int?,
-        bytes: Int,
-        cacheState: Telemetry.CacheState,
-        failure: Telemetry.FailureKind? = nil,
-        span: Signposts.Span
-    ) {
-        TelemetryClient.shared.record(Telemetry.manifestFetch(
-            status: status,
-            bytes: bytes,
-            durationMs: span.elapsedMs,
-            cacheState: cacheState,
-            failure: failure
-        ))
-    }
-
     /// 6.8MB of JSON: decode off the main thread, and keep the schema gate here so
-    /// a future schema fails loudly instead of rendering a half-empty feed. The
-    /// decode is inside the manifest span because a 6.8MB parse is exactly the
-    /// cost a `duration.ms` that only timed the socket would hide.
-    private static func decode(
-        _ data: Data,
-        status: Int?,
-        cacheState: Telemetry.CacheState,
-        bytes: Int,
-        span: Signposts.Span,
-        failure: Telemetry.FailureKind? = nil
-    ) async throws -> [VideoItem] {
+    /// a future schema fails loudly instead of rendering a half-empty feed.
+    private static func decode(_ data: Data) async throws -> [VideoItem] {
         do {
-            let items = try await decodeManifest(data)
-            record(status: status, bytes: bytes, cacheState: cacheState, failure: failure, span: span)
-            return items
+            return try await decodeManifest(data)
         } catch DecodeFailure.unsupportedVersion(let version) {
-            record(status: status, bytes: bytes, cacheState: cacheState, failure: .unsupportedVersion, span: span)
             throw MediaException("媒体清单版本不支持: \(version)")
-        } catch {
-            record(status: status, bytes: bytes, cacheState: cacheState, failure: .decoding, span: span)
-            throw error
         }
     }
 

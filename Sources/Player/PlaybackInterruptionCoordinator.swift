@@ -120,7 +120,6 @@ public final class PlaybackInterruptionCoordinator {
     // MARK: - Interruption Handlers
 
     public func handleAppResignActive() {
-        TelemetryClient.shared.record(Telemetry.playbackInterrupt(reason: .background))
         FeedPlayerPool.shared.handleAppResignActive()
     }
 
@@ -158,7 +157,6 @@ public final class PlaybackInterruptionCoordinator {
         switch event {
         case .interruptionBegan:
             NSLog("[PlaybackInterruptionCoordinator] Audio session interruption began (call/alarm/siri)")
-            TelemetryClient.shared.record(Telemetry.playbackInterrupt(reason: .audio))
             FeedPlayerPool.shared.handleAudioInterruptionBegan()
 
         case .interruptionEnded(let shouldResume):
@@ -180,7 +178,6 @@ public final class PlaybackInterruptionCoordinator {
         switch event {
         case .routeLost:
             NSLog("[PlaybackInterruptionCoordinator] Audio route changed (headphones disconnected); pausing per Apple HIG")
-            TelemetryClient.shared.record(Telemetry.playbackInterrupt(reason: .route))
             FeedPlayerPool.shared.handleAudioRouteLost()
 
         case .routeAvailable:

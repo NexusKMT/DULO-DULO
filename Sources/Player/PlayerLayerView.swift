@@ -87,7 +87,6 @@ struct PlayerLayerView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: PlayerLayerContainer, coordinator: Coordinator) {
-        AVTelemetryTracker.shared.unregisterActiveDecoder()
         coordinator.observer?.invalidate()
         coordinator.observer = nil
         CATransaction.begin()

@@ -52,7 +52,7 @@ extension MediaContent {
 /// One wire: the nec-fronted detail route. The app speaks plain HTTP to Caddy
 /// on the LAN (`/detail/{id}`); the douyin-facing consumer shape — path, query,
 /// UA, and the `open.douyin.com` Origin/Referer pair the Argus gate actually
-/// checks — lives in `/srv/dulo-static/Caddyfile`, so a profile change is a
+/// checks — lives in `/etc/caddy/sites/dulo` on nec, so a profile change is a
 /// Caddyfile edit, never an app release.
 ///
 /// Why not the app feed that preceded it (measured 2026-11-28): the feed
@@ -485,7 +485,7 @@ private extension KeyedDecodingContainer {
 // App side (this file): a plain GET to `{assetsBase}/detail/{aweme_id}` on the
 // LAN. No douyin headers, no query building, nothing to get wrong.
 //
-// Server side (/srv/dulo-static/Caddyfile, on nec): `/detail/{id}` rewrites to
+// Server side (/etc/caddy/sites/dulo, on nec): `/detail/{id}` rewrites to
 // `www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id={id}&aid=6383` and pins
 // the upstream headers — a current desktop Chrome UA plus
 // `Origin/Referer: https://open.douyin.com`.
