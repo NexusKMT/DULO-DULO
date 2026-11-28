@@ -50,8 +50,6 @@ final class MediaUpstreamProbe: NSObject, URLSessionDataDelegate {
     /// this exists to remove.
     private func start(_ url: URL, on session: URLSession) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
-        request.setValue(MediaNetworkHeaders.douyinUA, forHTTPHeaderField: "User-Agent")
-        request.setValue(MediaNetworkHeaders.douyinReferer, forHTTPHeaderField: "Referer")
         request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: request)
         lock.lock()

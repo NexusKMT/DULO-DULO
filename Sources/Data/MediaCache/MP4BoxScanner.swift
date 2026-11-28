@@ -7,7 +7,7 @@ import Foundation
 /// first GOP; for a file whose `moov` sits at the end it is "unknown from the
 /// head", which the caller reports instead of pretending.
 ///
-/// Why a walker and not `parseMoovBoundary(in:)` on a prefix: box headers are not
+/// Why a walker and not a one-shot parse of a prefix: box headers are not
 /// guaranteed to sit in the first kilobyte. A `free`/`skip`/`wide` box between
 /// `ftyp` and `moov` (common on long uploads) pushed the real header past a fixed
 /// probe window, so long videos silently fell back to the 800KB default and the

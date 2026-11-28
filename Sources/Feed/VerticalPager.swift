@@ -102,11 +102,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
         }
 
-        func scrollTo(index: Int, animated: Bool) {
-            guard index >= 0, index < (coordinator?.store.items.count ?? 0) else { return }
-            let indexPath = IndexPath(item: index, section: 0)
-            collectionView?.scrollToItem(at: indexPath, at: .top, animated: animated)
-        }
     }
 
     // MARK: - Orthogonal Gesture Pager
@@ -307,11 +302,10 @@ struct VerticalPager: UIViewControllerRepresentable {
         private(set) var currentItem: FeedStreamItem?
         private(set) var resolvedPlayUrl: String?
         private var currentTask: Task<Void, Never>?
-        private var motionDebounceTask: Task<Void, Never>?
         private weak var attachedSlot: FeedPlayerPool.PlayerSlot?
         private var currentViewModel: FeedViewModel?
         private var currentStore: FeedStreamStore?
-        private var leaseRenewalTask: Task<Void, Never>?
+        private var motionDebounceTask: Task<Void, Never>?
         private var itemStatusObservation: NSKeyValueObservation?
         private var itemFailureObserver: NSObjectProtocol?
         private weak var observedItem: AVPlayerItem?
@@ -440,8 +434,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentTask = nil
             motionDebounceTask?.cancel()
             motionDebounceTask = nil
-            leaseRenewalTask?.cancel()
-            leaseRenewalTask = nil
             clearItemObservers()
             currentViewModel = nil
             currentStore = nil
@@ -449,7 +441,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             appliedRole = nil
 
             if !currentSlideUrls.isEmpty {
-                ImagePipeline.shared.unpin(urls: currentSlideUrls)
                 currentSlideUrls.removeAll()
             }
 
@@ -479,15 +470,12 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func detachPlayer() {
-            let hadAttachment = attachedSlot != nil || singlePlayerView.playerLayer.player != nil
             attachedSlot = nil
             clearItemObservers()
             // Detach path: drop both readiness sources so a late KVO delivery can
             // never reveal a layer that is no longer ours.
             invalidatePlayerCurrentItemObservation()
             clearReadyState()
-            if hadAttachment { FeedPlayerPool.noteLayerDetach() }
-            singlePlayerView.resetDetachedPlayer()
             singlePlayerView.playerLayer.player = nil
             singlePlayerView.alpha = 0.0
             singlePlayerView.onReadyForDisplay = nil
@@ -688,7 +676,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             let alreadyAttached = attachedSlot === slot
                 && singlePlayerView.playerLayer.player === player
                 && observedItem === item
-            if alreadyAttached, ExperimentVariant.stickyPrewarmEnabled {
+            if alreadyAttached {
                 // Take-over fast path: reveal only on item-bound readiness, else
                 // fall back to the cover and wait for this item's frame 0.
                 if isLayerReady(for: player) {
@@ -705,7 +693,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             observeItemStatus(item, videoId: currentItem?.video.id)
             if singlePlayerView.playerLayer.player !== player {
                 singlePlayerView.playerLayer.player = player
-                FeedPlayerPool.noteLayerAttachChanged()
             }
             if isLayerReady(for: player) {
                 revealReadyLayer()
@@ -743,13 +730,10 @@ struct VerticalPager: UIViewControllerRepresentable {
             // slides, and the `.gallery` resolve branch re-modes them after its
             // own reload. Nothing is inherited either way.
             applyVideoGravityForCurrentItem()
-            if ExperimentVariant.stickyPrewarmEnabled,
-               let attached = attachedSlot,
+            if let attached = attachedSlot,
                attached.currentStreamId != item.streamId {
                 detachPlayer()
             }
-            leaseRenewalTask?.cancel()
-            leaseRenewalTask = nil
             clearItemObservers()
             isRecoveringLease = false
             appliedRole = nil
@@ -796,7 +780,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     // Start playback first; the cover sits below the player layer and
                     // must never delay the first video frame on a slow image CDN.
                     self.refreshPlayback(store: store)
-                    self.scheduleLeaseRenewal(videoId: video.id, lease: lease)
 
                     if let coverStr, let coverUrl = URL(string: coverStr), self.singleCoverImageView.image == nil {
                         if let cached = ImagePipeline.shared.cachedImage(for: coverUrl) {
@@ -824,9 +807,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     self.singlePlayerView.isHidden = true
                     galleryCv.isHidden = false
 
-                    // Pin sliding window [0, 1, 2] in RAM
-                    ImagePipeline.shared.pin(urls: Array(self.currentSlideUrls.prefix(3)))
-
                     self.isReconfiguring = true
                     self.currentSlideIndex = 0
                     CATransaction.begin()
@@ -842,28 +822,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     self.applyContentModeToGallerySlides()
 
                     self.refreshPlayback(store: store)
-                }
-            }
-        }
-
-        private func scheduleLeaseRenewal(videoId: String, lease: Lease<ResolvedMedia>) {
-            leaseRenewalTask?.cancel()
-            let seconds = max(5, lease.expiresAt.timeIntervalSinceNow - Lease<ResolvedMedia>.defaultRenewalMargin)
-            let nanos = UInt64(min(seconds, 3600) * 1_000_000_000)
-            leaseRenewalTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: nanos)
-                guard !Task.isCancelled,
-                      let self,
-                      let viewModel = self.currentViewModel,
-                      self.currentItem?.video.id == videoId else { return }
-
-                // Refresh the view model's lease before the current signed URL
-                // expires. Do not replace a healthy player item: that would reset
-                // playback position. A failed item is handled separately below.
-                let result = await viewModel.resolveMedia(id: videoId, force: true)
-                guard !Task.isCancelled, self.currentItem?.video.id == videoId else { return }
-                if case .ready(let renewed) = result {
-                    self.scheduleLeaseRenewal(videoId: videoId, lease: renewed)
                 }
             }
         }
@@ -934,7 +892,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                         self.resolvedPlayUrl = playUrl
                         self.cellMode = .video(playUrl: playUrl)
                         self.refreshPlayback(store: store)
-                        self.scheduleLeaseRenewal(videoId: videoId, lease: lease)
                     }
                 case .notFound:
                     // Skip is owned by the pager; leave the cover visible rather
@@ -958,87 +915,16 @@ struct VerticalPager: UIViewControllerRepresentable {
             // the previous page left on the surfaces.
             applyContentMode()
             let gravity = gravityOverride ?? currentContentMode.videoGravity
-            if ExperimentVariant.stickyPrewarmEnabled {
-                let role = CellRole.of(
-                    streamId: item.streamId,
-                    active: store.activeStreamId,
-                    prewarm: store.prewarmStreamId
-                )
-                applyRole(role, store: store, gravity: gravity)
-                return
-            }
-            let isActive = (store.activeStreamId == item.streamId)
-            let isPrewarm = (store.prewarmStreamId == item.streamId)
-
-            switch cellMode {
-            case .video(let playUrl):
-                if isActive {
-                    let slot = FeedPlayerPool.shared.acquireSlot(
-                        for: item.streamId,
-                        visibleStreamIds: store.visibleStreamIds
-                    )
-                    slot.prepare(
-                        streamId: item.streamId,
-                        videoId: item.video.id,
-                        playUrl: playUrl,
-                        isMuted: false,
-                        autoplay: false,
-                        videoGravity: gravity
-                    )
-                    attach(slot: slot)
-                    FeedPlayerPool.shared.play(slot: slot)
-                } else if isPrewarm {
-                    // Prewarm cell: attaches slot and prepares paused first frame to prevent black flash, but NEVER plays!
-                    let slot = FeedPlayerPool.shared.acquireSlot(
-                        for: item.streamId,
-                        visibleStreamIds: store.visibleStreamIds
-                    )
-                    slot.prepare(
-                        streamId: item.streamId,
-                        videoId: item.video.id,
-                        playUrl: playUrl,
-                        isMuted: true,
-                        autoplay: false,
-                        videoGravity: gravity
-                    )
-                    attach(slot: slot)
-                } else {
-                    detachPlayer()
-                }
-
-            case .gallery:
-                if isActive {
-                    // The pool owns BGM focus. A nil URL explicitly stops any
-                    // leftover track from the previous gallery page.
-                    FeedPlayerPool.shared.activateGallery(
-                        streamId: item.streamId,
-                        bgmURL: currentBgmUrl.flatMap(URL.init(string:))
-                    )
-                    // Schedule active Live Photo on current slide
-                    scheduleMotionPlay(at: currentSlideIndex)
-                } else {
-                    if isPrewarm {
-                        // Prewarm gallery: warm up slide 0 in RAM
-                        if let first = currentSlideUrls.first {
-                            ImagePipeline.shared.prefetch(urls: [first])
-                        }
-                    } else {
-                        motionDebounceTask?.cancel()
-                        if let cv = horizontalCollectionView,
-                           let cell = cv.cellForItem(at: IndexPath(item: currentSlideIndex, section: 0)) as? GallerySlideCell {
-                            cell.detachMotion()
-                        }
-                    }
-                }
-
-            case .unconfigured:
-                break
-            }
+            let role = CellRole.of(
+                streamId: item.streamId,
+                active: store.activeStreamId,
+                prewarm: store.prewarmStreamId
+            )
+            applyRole(role, store: store, gravity: gravity)
         }
 
-        /// Sticky arm: apply a role only when it actually changes. The control
-        /// arm keeps the old `refreshPlayback` behaviour so the two runtime
-        /// arms differ by one variable.
+        /// Apply a role only when it actually changes, so scroll callbacks
+        /// cannot thrash the player pool.
         func applyRole(
             _ role: CellRole,
             store: FeedStreamStore,
@@ -1246,13 +1132,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 // Detach previous slide's motion
                 FeedPlayerPool.shared.activeSlot.clear()
 
-                // Update sliding memory window: [k-1, k, k+1]
-                let start = max(0, newIndex - 1)
-                let end = min(currentSlideUrls.count, newIndex + 2)
-                if start < end && end <= currentSlideUrls.count {
-                    ImagePipeline.shared.pin(urls: Array(currentSlideUrls[start..<end]))
-                }
-
                 // Prefetch next neighbour
                 let next = newIndex + 1
                 if next < currentSlideUrls.count {
@@ -1283,22 +1162,9 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         private var currentlyPinnedKeys: Set<String> = []
 
-        /// Sticky arm anchor and hysteresis direction. Control never reads these.
+        /// Prewarm anchor and hysteresis direction.
         private var prewarmAnchorIndex = 0
         private var prewarmDirection: PrewarmDirection = .next
-
-        private var dragStartTime: CFTimeInterval?
-        private var dragStartOffsetPages: Double = 0
-        private var dragEndOffsetPages: Double = 0
-        private var dragMaxAbsDeltaPages: Double = 0
-        private var dragDirectionReversals = 0
-        private var dragLastSign = 0
-        private var dragStartActiveStreamId: Int64 = 0
-        private var dragPrewarmSwitches = 0
-        private var dragRefreshCalls = 0
-        private var dragApplyRoleCalls = 0
-        private var dragPrefetchCalls = 0
-        private var dragCancelPrefetchCalls = 0
 
         init(store: FeedStreamStore, viewModel: FeedViewModel) {
             self.store = store
@@ -1349,8 +1215,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             forItemAt indexPath: IndexPath
         ) {
             guard let feedCell = cell as? FeedVideoCell else { return }
-            if ExperimentVariant.stickyPrewarmEnabled,
-               feedCell.currentItem?.streamId == store.prewarmStreamId {
+            if feedCell.currentItem?.streamId == store.prewarmStreamId {
                 // Keep the prepared neighbour attached while it is just
                 // outside the viewport; the next micro-drag must not re-bind.
                 return
@@ -1361,7 +1226,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         // MARK: - UICollectionViewDataSourcePrefetching
 
         func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-            dragPrefetchCalls += indexPaths.count
             for indexPath in indexPaths {
                 let index = indexPath.item
                 guard index >= 0, index < store.items.count else { continue }
@@ -1387,7 +1251,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-            dragCancelPrefetchCalls += indexPaths.count
             for indexPath in indexPaths {
                 let index = indexPath.item
                 guard index >= 0, index < store.items.count else { continue }
@@ -1401,8 +1264,6 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             guard !store.items.isEmpty else { return }
-            finishDragWindow()
-
             let pageHeight = scrollView.bounds.height
             guard pageHeight > 0 else { return }
             let offsetY = scrollView.contentOffset.y
@@ -1412,20 +1273,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 prewarmAnchorIndex = max(0, min(store.items.count - 1, Int(round(offsetY / pageHeight))))
             }
             prewarmDirection = .next
-
-            dragStartTime = CACurrentMediaTime()
-            dragStartOffsetPages = Double(offsetY / pageHeight)
-            dragEndOffsetPages = dragStartOffsetPages
-            dragMaxAbsDeltaPages = 0
-            dragDirectionReversals = 0
-            dragLastSign = 0
-            dragStartActiveStreamId = store.activeStreamId
-            dragPrewarmSwitches = 0
-            dragRefreshCalls = 0
-            dragApplyRoleCalls = 0
-            dragPrefetchCalls = 0
-            dragCancelPrefetchCalls = 0
-            FeedPlayerPool.resetDragCounters()
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -1442,92 +1289,23 @@ struct VerticalPager: UIViewControllerRepresentable {
                     visibleIds.insert(store.items[i].streamId)
                 }
             }
-            let visibleChanged = store.visibleStreamIds != visibleIds
-            if visibleChanged {
+            if store.visibleStreamIds != visibleIds {
                 store.visibleStreamIds = visibleIds
             }
-            updateDragMetrics(offsetY: offsetY, pageHeight: pageHeight)
 
-            if ExperimentVariant.stickyPrewarmEnabled {
-                updateStickyPrewarm(
-                    offsetY: offsetY,
-                    pageHeight: pageHeight,
-                    velocityY: Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y),
-                    isDragging: scrollView.isDragging
-                )
-                return
-            }
-            var playbackStateChanged = visibleChanged
-
-            // Control arm: preserve build 32's visible-set selection. A 1 pt
-            // move changes the visible pair and therefore flips N-1/N+1.
-            let currentIndex = max(0, min(store.items.count - 1, Int(round(offsetY / pageHeight))))
-            var secondaryId: Int64? = nil
-            if visibleIds.count > 1 {
-                for i in topIndex...bottomIndex {
-                    if i >= 0 && i < store.items.count {
-                        let sid = store.items[i].streamId
-                        if sid != store.activeStreamId {
-                            secondaryId = sid
-                            break
-                        }
-                    }
-                }
-            } else {
-                let nextIndex = currentIndex + 1
-                if nextIndex < store.items.count {
-                    secondaryId = store.items[nextIndex].streamId
-                }
-            }
-
-            if store.prewarmStreamId != secondaryId {
-                notePrewarmSwitch(
-                    from: store.prewarmStreamId,
-                    to: secondaryId,
-                    reason: "visible_change",
-                    deltaPages: Double(offsetY / pageHeight) - Double(prewarmAnchorIndex),
-                    velocityY: Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y),
-                    isDragging: scrollView.isDragging
-                )
-                store.prewarmStreamId = secondaryId
-                playbackStateChanged = true
-            }
-            if playbackStateChanged {
-                refreshVisibleCells()
-            }
+            updateStickyPrewarm(offsetY: offsetY, pageHeight: pageHeight)
         }
 
-        private func updateStickyPrewarm(
-            offsetY: CGFloat,
-            pageHeight: CGFloat,
-            velocityY: Double,
-            isDragging: Bool
-        ) {
+        private func updateStickyPrewarm(offsetY: CGFloat, pageHeight: CGFloat) {
             let deltaPages = Double(offsetY / pageHeight) - Double(prewarmAnchorIndex)
-            let newDirection = PrewarmPolicy.direction(
-                current: prewarmDirection,
-                deltaPages: deltaPages
-            )
-            let oldDirection = prewarmDirection
-            prewarmDirection = newDirection
-
+            prewarmDirection = PrewarmPolicy.direction(current: prewarmDirection, deltaPages: deltaPages)
             let targetIndex = PrewarmPolicy.targetIndex(
                 anchor: prewarmAnchorIndex,
-                direction: newDirection,
+                direction: prewarmDirection,
                 count: store.items.count
             )
             let newPrewarm = targetIndex.map { store.items[$0].streamId }
             if store.prewarmStreamId != newPrewarm {
-                notePrewarmSwitch(
-                    from: store.prewarmStreamId,
-                    to: newPrewarm,
-                    fromDirection: oldDirection,
-                    toDirection: newDirection,
-                    reason: "scroll_threshold",
-                    deltaPages: deltaPages,
-                    velocityY: velocityY,
-                    isDragging: isDragging
-                )
                 store.prewarmStreamId = newPrewarm
             }
             applyRolesIfChanged()
@@ -1546,48 +1324,18 @@ struct VerticalPager: UIViewControllerRepresentable {
 
             let velocityY = abs(velocity.y)
             let targetItem = store.items[targetIndex]
-            if ExperimentVariant.stickyPrewarmEnabled {
-                let newDirection: PrewarmDirection = targetIndex < prewarmAnchorIndex ? .previous : .next
-                let oldDirection = prewarmDirection
-                prewarmDirection = newDirection
-                let target = PrewarmPolicy.targetIndex(
-                    anchor: prewarmAnchorIndex,
-                    direction: newDirection,
-                    count: store.items.count
-                )
-                let newPrewarm = target.map { store.items[$0].streamId }
-                if store.prewarmStreamId != newPrewarm {
-                    notePrewarmSwitch(
-                        from: store.prewarmStreamId,
-                        to: newPrewarm,
-                        fromDirection: oldDirection,
-                        toDirection: newDirection,
-                        reason: "will_end_target",
-                        deltaPages: Double(targetContentOffset.pointee.y / pageHeight) - Double(prewarmAnchorIndex),
-                        velocityY: Double(velocity.y),
-                        isDragging: false
-                    )
-                    store.prewarmStreamId = newPrewarm
-                }
-                applyRolesIfChanged()
-            } else {
-                let nextPrewarmIndex = velocity.y < 0 ? targetIndex - 1 : targetIndex + 1
-                if nextPrewarmIndex >= 0 && nextPrewarmIndex < store.items.count {
-                    let newPrewarm = store.items[nextPrewarmIndex].streamId
-                    if store.prewarmStreamId != newPrewarm {
-                        notePrewarmSwitch(
-                            from: store.prewarmStreamId,
-                            to: newPrewarm,
-                            reason: "will_end_target",
-                            deltaPages: Double(targetContentOffset.pointee.y / pageHeight) - Double(prewarmAnchorIndex),
-                            velocityY: Double(velocity.y),
-                            isDragging: false
-                        )
-                        store.prewarmStreamId = newPrewarm
-                    }
-                }
-                refreshVisibleCells()
+            let newDirection: PrewarmDirection = targetIndex < prewarmAnchorIndex ? .previous : .next
+            prewarmDirection = newDirection
+            let target = PrewarmPolicy.targetIndex(
+                anchor: prewarmAnchorIndex,
+                direction: newDirection,
+                count: store.items.count
+            )
+            let newPrewarm = target.map { store.items[$0].streamId }
+            if store.prewarmStreamId != newPrewarm {
+                store.prewarmStreamId = newPrewarm
             }
+            applyRolesIfChanged()
 
             // The landing page starts fetching at finger-lift rather than at
             // settle: that is the difference between a ~0.35s and a ~1.3s first
@@ -1608,15 +1356,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             if !decelerate {
                 confirmSettledPage(scrollView)
-                finishDragWindow()
-            }
-        }
-
-        func refreshVisibleCells() {
-            dragRefreshCalls += 1
-            guard let collectionView = controller?.collectionView else { return }
-            for cell in collectionView.visibleCells.compactMap({ $0 as? FeedVideoCell }) {
-                cell.refreshPlayback(store: store)
             }
         }
 
@@ -1631,18 +1370,15 @@ struct VerticalPager: UIViewControllerRepresentable {
                 )
                 guard cell.appliedRole != role else { continue }
                 cell.applyRole(role, store: store)
-                dragApplyRoleCalls += 1
             }
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
             confirmSettledPage(scrollView)
-            finishDragWindow()
         }
 
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
             confirmSettledPage(scrollView)
-            finishDragWindow()
         }
 
         private func confirmSettledPage(_ scrollView: UIScrollView) {
@@ -1663,32 +1399,10 @@ struct VerticalPager: UIViewControllerRepresentable {
             store.visibleStreamIds = [targetId]
             let nextIndex = index + 1
             let nextPrewarm = (nextIndex < store.items.count) ? store.items[nextIndex].streamId : nil
-            if ExperimentVariant.stickyPrewarmEnabled {
-                prewarmAnchorIndex = index
-                prewarmDirection = .next
-                if store.prewarmStreamId != nextPrewarm {
-                    notePrewarmSwitch(
-                        from: store.prewarmStreamId,
-                        to: nextPrewarm,
-                        reason: "settle",
-                        deltaPages: 0,
-                        velocityY: 0,
-                        isDragging: false
-                    )
-                    store.prewarmStreamId = nextPrewarm
-                }
-            } else {
-                if store.prewarmStreamId != nextPrewarm {
-                    notePrewarmSwitch(
-                        from: store.prewarmStreamId,
-                        to: nextPrewarm,
-                        reason: "settle",
-                        deltaPages: 0,
-                        velocityY: 0,
-                        isDragging: false
-                    )
-                    store.prewarmStreamId = nextPrewarm
-                }
+            prewarmAnchorIndex = index
+            prewarmDirection = .next
+            if store.prewarmStreamId != nextPrewarm {
+                store.prewarmStreamId = nextPrewarm
             }
 
             // Cancel stale preloads outside immediate [index - 1 ... index + 2] window
@@ -1719,52 +1433,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentlyPinnedKeys = newPinnedKeys
 
             store.appendNextIfNeeded(near: index)
-            if ExperimentVariant.stickyPrewarmEnabled {
-                applyRolesIfChanged()
-            } else {
-                refreshVisibleCells()
-            }
+            applyRolesIfChanged()
             preloadAhead(from: index)
-        }
-
-        private func updateDragMetrics(offsetY: CGFloat, pageHeight: CGFloat) {
-            guard dragStartTime != nil else { return }
-            let pages = Double(offsetY / pageHeight)
-            dragEndOffsetPages = pages
-            let delta = pages - dragStartOffsetPages
-            dragMaxAbsDeltaPages = max(dragMaxAbsDeltaPages, abs(delta))
-
-            let sign = delta > 0.01 ? 1 : (delta < -0.01 ? -1 : 0)
-            guard sign != 0 else { return }
-            if dragLastSign != 0 && sign != dragLastSign {
-                dragDirectionReversals += 1
-            }
-            dragLastSign = sign
-        }
-
-        private func notePrewarmSwitch(
-            from: Int64?,
-            to: Int64?,
-            fromDirection: PrewarmDirection? = nil,
-            toDirection: PrewarmDirection? = nil,
-            reason: String,
-            deltaPages: Double,
-            velocityY: Double,
-            isDragging: Bool
-        ) {
-            guard from != to else { return }
-            if dragStartTime != nil {
-                dragPrewarmSwitches += 1
-            }
-
-            // Prewarm switches are no longer reported: the typed schema has no
-            // column for them and the counters still drive the prewarm policy.
-        }
-
-        private func finishDragWindow() {
-            guard let start = dragStartTime else { return }
-            dragStartTime = nil
-            FeedPlayerPool.snapshotAndResetDragCounters()
         }
 
         /// Resolve one page and warm its first bytes.

@@ -140,7 +140,7 @@ final class MediaCacheTests: XCTestCase {
         withUnsafeBytes(of: &moovSize) { header.append(contentsOf: $0) }
         header.append("moov".data(using: .isoLatin1)!)
 
-        let boundary = MediaPreloadManager.parseMoovBoundary(in: header)
+        let boundary = MP4BoxScanner.moovEnd(in: header)
         XCTAssertEqual(boundary, 133749)
     }
 
@@ -156,7 +156,7 @@ final class MediaCacheTests: XCTestCase {
         withUnsafeBytes(of: &moovSize) { header.append(contentsOf: $0) }
         header.append("moov".data(using: .isoLatin1)!)
 
-        let boundary = MediaPreloadManager.parseMoovBoundary(in: header)
+        let boundary = MP4BoxScanner.moovEnd(in: header)
         XCTAssertEqual(boundary, 2022449)
     }
 
@@ -172,7 +172,7 @@ final class MediaCacheTests: XCTestCase {
         withUnsafeBytes(of: &mdatSize) { header.append(contentsOf: $0) }
         header.append("mdat".data(using: .isoLatin1)!)
 
-        let boundary = MediaPreloadManager.parseMoovBoundary(in: header)
+        let boundary = MP4BoxScanner.moovEnd(in: header)
         XCTAssertNil(boundary)
     }
 
@@ -214,49 +214,6 @@ final class MediaCacheTests: XCTestCase {
         XCTAssertTrue(proxy.port > 0)
     }
 
-    #if canImport(UIKit)
-    @MainActor
-    func testPlaybackInterruptionCoordinatorIntentStateMachine() {
-        let coordinator = PlaybackInterruptionCoordinator.shared
-        FeedPlayerPool.shared.resetAudioFocusForTesting()
-        defer { FeedPlayerPool.shared.resetAudioFocusForTesting() }
-
-        XCTAssertFalse(coordinator.userPaused)
-        XCTAssertFalse(coordinator.pausedByInterruption)
-        XCTAssertFalse(coordinator.shouldResumeOnActive)
-
-        // Lock screen / background interruption
-        coordinator.handleAppResignActive()
-        XCTAssertFalse(coordinator.userPaused)
-        XCTAssertTrue(coordinator.pausedByInterruption)
-        XCTAssertTrue(coordinator.shouldResumeOnActive)
-
-        // Return to active -> the scene pause reason is removed
-        coordinator.handleAppBecomeActive()
-        XCTAssertFalse(coordinator.pausedByInterruption)
-
-        // Explicit user pause (tap to pause)
-        coordinator.setUserPaused(true)
-        XCTAssertTrue(coordinator.userPaused)
-        XCTAssertFalse(coordinator.shouldResumeOnActive)
-
-        // Now lock screen while already paused by user
-        coordinator.handleAppResignActive()
-        XCTAssertTrue(coordinator.userPaused)
-        XCTAssertFalse(coordinator.pausedByInterruption) // User pause takes precedence
-        XCTAssertFalse(coordinator.shouldResumeOnActive) // MUST NOT auto-resume!
-
-        // Unlock screen -> remains paused!
-        coordinator.handleAppBecomeActive()
-        XCTAssertTrue(coordinator.userPaused)
-
-        // An explicit user play is required to clear user intent.
-        coordinator.setUserPaused(false)
-        XCTAssertFalse(coordinator.userPaused)
-    }
-
-    #endif
-
     func testMoovBoundaryRejectsUnrepresentable64BitSize() {
         var header = Data()
         var largeBoxSize: UInt32 = UInt32(1).bigEndian
@@ -266,7 +223,7 @@ final class MediaCacheTests: XCTestCase {
         withUnsafeBytes(of: &rawSize) { header.append(contentsOf: $0) }
 
         // Must return nil instead of trapping in Int64(UInt64).
-        XCTAssertNil(MediaPreloadManager.parseMoovBoundary(in: header))
+        XCTAssertNil(MP4BoxScanner.moovEnd(in: header))
     }
 
 }

@@ -22,8 +22,6 @@ struct DuloApp: App {
     @StateObject private var viewModel = FeedViewModel()
 
     init() {
-        // Must run before LocalMediaProxyServer touches MediaCacheStorage.
-        ExperimentVariant.bootstrap()
         PlayerFactory.configureAudioSession()
         LocalMediaProxyServer.shared.start()
     }

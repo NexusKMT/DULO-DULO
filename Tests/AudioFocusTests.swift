@@ -64,24 +64,6 @@ final class AudioFocusTests: XCTestCase {
         XCTAssertFalse(second.contains(.playBGM(streamId: 1, url: galleryA)))
     }
 
-    func testUserPauseSurvivesSceneRoundTrip() {
-        var state = AudioFocusState()
-
-        _ = AudioFocusReducer.reduce(
-            state: &state,
-            event: .activateVideo(streamId: 7)
-        )
-        _ = AudioFocusReducer.reduce(state: &state, event: .userPause)
-        XCTAssertTrue(state.pauseReasons.contains(.user))
-
-        _ = AudioFocusReducer.reduce(state: &state, event: .sceneInactive)
-        let active = AudioFocusReducer.reduce(state: &state, event: .sceneActive)
-
-        XCTAssertTrue(state.pauseReasons.contains(.user))
-        XCTAssertFalse(state.shouldPlay)
-        XCTAssertFalse(active.contains(.playVideo(streamId: 7)))
-    }
-
     func testInterruptionWithoutShouldResumeStaysPausedUntilUserIntent() {
         var state = AudioFocusState()
 
@@ -113,10 +95,8 @@ final class AudioFocusTests: XCTestCase {
             state: &state,
             event: .activateVideo(streamId: 1)
         )
-        _ = AudioFocusReducer.reduce(state: &state, event: .userPause)
         _ = AudioFocusReducer.reduce(state: &state, event: .interruptionBegan)
         _ = AudioFocusReducer.reduce(state: &state, event: .routeLost)
-        XCTAssertTrue(state.pauseReasons.contains(.user))
         XCTAssertTrue(state.pauseReasons.contains(.interruption))
         XCTAssertTrue(state.pauseReasons.contains(.routeChange))
 
@@ -134,27 +114,21 @@ final class AudioFocusTests: XCTestCase {
         XCTAssertTrue(next.contains(.playVideo(streamId: 2)))
     }
 
-    func testForegroundEnteredClearsStickyButNotUser() {
+    func testForegroundEnteredClearsStickyReasons() {
         var state = AudioFocusState()
 
         _ = AudioFocusReducer.reduce(
             state: &state,
             event: .activateVideo(streamId: 3)
         )
-        _ = AudioFocusReducer.reduce(state: &state, event: .userPause)
         _ = AudioFocusReducer.reduce(state: &state, event: .interruptionBegan)
         _ = AudioFocusReducer.reduce(state: &state, event: .routeLost)
 
         let foreground = AudioFocusReducer.reduce(state: &state, event: .foregroundEntered)
-        XCTAssertTrue(state.pauseReasons.contains(.user))
         XCTAssertFalse(state.pauseReasons.contains(.interruption))
         XCTAssertFalse(state.pauseReasons.contains(.routeChange))
-        XCTAssertFalse(state.shouldPlay)
-        XCTAssertFalse(foreground.contains(.playVideo(streamId: 3)))
-
-        let userPlay = AudioFocusReducer.reduce(state: &state, event: .userPlay)
         XCTAssertTrue(state.shouldPlay)
-        XCTAssertTrue(userPlay.contains(.playVideo(streamId: 3)))
+        XCTAssertTrue(foreground.contains(.playVideo(streamId: 3)))
     }
 
     func testRouteLossStaysPausedUntilUserIntent() {
@@ -229,28 +203,5 @@ final class AudioFocusTests: XCTestCase {
 
         let active = AudioFocusReducer.reduce(state: &state, event: .sceneActive)
         XCTAssertFalse(containsPlayBGM(active), "an idle owner must not resurrect BGM on wake")
-    }
-
-    func testEpochAdvancesOnlyWhenOwnerChanges() {
-        var state = AudioFocusState()
-        XCTAssertEqual(state.epoch, 0)
-
-        _ = AudioFocusReducer.reduce(
-            state: &state,
-            event: .activateVideo(streamId: 1)
-        )
-        XCTAssertEqual(state.epoch, 1)
-
-        _ = AudioFocusReducer.reduce(
-            state: &state,
-            event: .activateVideo(streamId: 1)
-        )
-        XCTAssertEqual(state.epoch, 1)
-
-        _ = AudioFocusReducer.reduce(
-            state: &state,
-            event: .activateVideo(streamId: 2)
-        )
-        XCTAssertEqual(state.epoch, 2)
     }
 }

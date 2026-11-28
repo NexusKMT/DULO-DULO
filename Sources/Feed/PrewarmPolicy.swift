@@ -14,21 +14,12 @@ public enum PrewarmPolicy {
     /// Fractions of a page. 0.25 on a 6s Plus is roughly 184 pt.
     public static let enterThreshold: Double = 0.25
 
-    public enum Mode: String {
-        case hysteresis
-        case fixedNext
-    }
-
-    /// `fixedNext` is a deliberate fallback for measurements, not the default.
-    public static var mode: Mode = .hysteresis
-
     /// Returns the direction that should stay prepared after moving
     /// `deltaPages` from the anchor page (negative = toward the previous page).
     public static func direction(
         current: PrewarmDirection,
         deltaPages: Double
     ) -> PrewarmDirection {
-        guard mode == .hysteresis else { return .next }
         switch current {
         case .next:
             return deltaPages <= -enterThreshold ? .previous : .next

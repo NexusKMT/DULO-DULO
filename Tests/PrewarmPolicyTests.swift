@@ -7,11 +7,6 @@ import XCTest
 #endif
 
 final class PrewarmPolicyTests: XCTestCase {
-    override func setUp() {
-        super.setUp()
-        PrewarmPolicy.mode = .hysteresis
-    }
-
     func testMicroDragNeverFlipsDirection() {
         var direction = PrewarmDirection.next
         var delta = 0.0
@@ -61,14 +56,6 @@ final class PrewarmPolicyTests: XCTestCase {
         XCTAssertEqual(PrewarmPolicy.targetIndex(anchor: 9, direction: .previous, count: 10), 8)
         XCTAssertNil(PrewarmPolicy.targetIndex(anchor: 9, direction: .next, count: 10))
         XCTAssertNil(PrewarmPolicy.targetIndex(anchor: 0, direction: .next, count: 0))
-    }
-
-    func testFixedNextModeAlwaysReturnsNext() {
-        PrewarmPolicy.mode = .fixedNext
-        XCTAssertEqual(
-            PrewarmPolicy.direction(current: .previous, deltaPages: -10),
-            .next
-        )
     }
 
     func testCellRoleUsesActiveBeforePrewarm() {

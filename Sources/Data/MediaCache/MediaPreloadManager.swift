@@ -9,10 +9,6 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
     public static let videoPreloadSize: Int64 = 800 * 1024 // Conservative floor until the sample table says otherwise.
     public static let livePhotoPreloadSize: Int64 = 400 * 1024 // 400 KB (Live Photo loop)
     public static let maxAdaptivePreloadSize: Int64 = 8 * 1024 * 1024 // 8 MB ceiling for a single item's preload
-    /// Budget expressed as a duration, matching Media3's
-    /// `PreloadConfiguration(targetPreloadDurationUs:)`. The byte range for it is
-    /// read from the sample table instead of being guessed.
-    public static let preloadSeconds: Double = 5
 
     private struct TaskContext {
         let key: String
@@ -26,14 +22,8 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         /// Walks box headers as bytes arrive, so a `moov` behind a large
         /// `free`/`skip` box is still found (a fixed 1KB probe was not enough).
         var scanner: MP4BoxScanner
-        /// `moov` bounds once the scanner found them (-1 = not yet).
-        var moovStart: Int64 = -1
         var moovEnd: Int64 = -1
-        /// Index bytes collected across chunks, so the sample table can be read.
-        var moovBuffer = Data()
         var didBudget = false
-        /// Last bytes of the previous chunk: a `moov` header can straddle two.
-        var previousChunkTail = Data()
     }
 
     private let storage: MediaCacheStorage
@@ -52,12 +42,6 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
     public init(storage: MediaCacheStorage = .shared) {
         self.storage = storage
         super.init()
-    }
-
-    /// `moov` end for a header prefix, kept for callers holding only a prefix.
-    /// The preload path itself uses `MP4BoxScanner` incrementally.
-    public static func parseMoovBoundary(in data: Data) -> Int64? {
-        MP4BoxScanner.moovEnd(in: data)
     }
 
     /// Preloads up to `targetSize` bytes (default 800KB) of the specified video/motion URL directly to disk.
@@ -81,8 +65,6 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         // Send Range header with room for dynamic moov expansion up to maxAdaptivePreloadSize
         let requestCeiling = max(targetSize, Self.maxAdaptivePreloadSize)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue(MediaNetworkHeaders.douyinUA, forHTTPHeaderField: "User-Agent")
-        request.setValue(MediaNetworkHeaders.douyinReferer, forHTTPHeaderField: "Referer")
         request.setValue("bytes=0-\(requestCeiling - 1)", forHTTPHeaderField: "Range")
 
         let task = session.dataTask(with: request)
@@ -156,12 +138,18 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         let cType = ctx.contentType
         let rendition = ctx.rendition
 
-        // Locate `moov`, then let its sample table — not a constant — decide how
-        // many bytes the first `preloadSeconds` need (ISO/IEC 14496-12 stbl).
+        // Locate `moov`; once its end is known, the budget covers the whole
+        // index plus a fixed tail of media bytes.
         switch ctx.scanner.consume(data, chunkOffset: writeOffset) {
-        case .moov(let start, let end):
-            ctx.moovStart = start
+        case .moov(_, let end):
             ctx.moovEnd = end
+            if !ctx.didBudget {
+                ctx.didBudget = true
+                ctx.targetSize = min(
+                    max(ctx.targetSize, end + 256 * 1024),
+                    Self.maxAdaptivePreloadSize
+                )
+            }
         case .mdatBeforeMoov:
             // Index at EOF: a prefix cannot budget this one. Head bytes are still
             // worth keeping, and the tail is served by the proxy's suffix path.
@@ -169,9 +157,6 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
         case .needMore, .invalid:
             break
         }
-        Self.captureIndex(into: &ctx, chunk: data, chunkOffset: writeOffset)
-        // Keep the tail for the next call: a 64-bit box header can straddle chunks.
-        ctx.previousChunkTail = data.suffix(16)
 
         let reachedLimit = ctx.currentOffset >= ctx.targetSize
         taskContexts[dataTask.taskIdentifier] = ctx
@@ -203,50 +188,6 @@ public final class MediaPreloadManager: NSObject, URLSessionDataDelegate {
             cleanupTask(task.taskIdentifier, key: key)
             storage.flushMetadata(for: key)
         }
-    }
-
-    /// Collects the `moov` box across chunks and, once complete, converts the
-    /// duration budget into a byte budget.
-    private static func captureIndex(into ctx: inout TaskContext, chunk: Data, chunkOffset: Int64) {
-        guard ctx.moovStart >= 0, ctx.moovEnd > ctx.moovStart, !ctx.didBudget else { return }
-        // A 20MB index is not worth 20MB of RAM on an A9; preload keeps its floor.
-        guard ctx.moovEnd - ctx.moovStart <= Self.maxAdaptivePreloadSize else {
-            ctx.didBudget = true
-            return
-        }
-
-        // A header that straddled the previous chunk means the box started before
-        // this one; take the missing bytes from the tail we kept.
-        if ctx.moovStart < chunkOffset {
-            let tailOffset = chunkOffset - Int64(ctx.previousChunkTail.count)
-            if ctx.moovStart >= tailOffset {
-                let skip = Int(ctx.moovStart - tailOffset)
-                ctx.moovBuffer.append(ctx.previousChunkTail.suffix(from: skip))
-            }
-        }
-
-        let chunkEnd = chunkOffset + Int64(chunk.count)
-        let lower = max(ctx.moovStart, chunkOffset)
-        let upper = min(ctx.moovEnd, chunkEnd)
-        if lower < upper {
-            let from = Int(lower - chunkOffset)
-            let to = Int(upper - chunkOffset)
-            ctx.moovBuffer.append(chunk.subdata(in: from..<to))
-        }
-
-        guard Int64(ctx.moovBuffer.count) >= ctx.moovEnd - ctx.moovStart else { return }
-        ctx.didBudget = true
-        if let extent = MP4SampleTable.firstSecondsExtent(
-            moov: ctx.moovBuffer,
-            moovStart: ctx.moovStart,
-            seconds: Self.preloadSeconds
-        ) {
-            ctx.targetSize = min(
-                max(ctx.targetSize, extent.extent),
-                Self.maxAdaptivePreloadSize
-            )
-        }
-        ctx.moovBuffer.removeAll()
     }
 
     private func cleanupTask(_ taskId: Int, key: String) {

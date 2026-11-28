@@ -54,7 +54,6 @@ final class PlaybackAudioFocusTests: XCTestCase {
         XCTAssertEqual(pool.audioOwner, .video(streamId: 2))
         XCTAssertNil(pool.bgmPlayer.currentUrl, "wake must not revive a previous gallery's BGM")
         XCTAssertFalse(pool.bgmPlayer.isPlaying)
-        XCTAssertFalse(pool.userPaused)
     }
 
     @MainActor
@@ -78,8 +77,7 @@ final class PlaybackAudioFocusTests: XCTestCase {
         )
         coordinator.handleAudioInterruption(notification: notification)
 
-        XCTAssertFalse(pool.hasSystemPauseReason)
-        XCTAssertFalse(coordinator.pausedByInterruption)
+        XCTAssertTrue(pool.shouldPlayAudio)
     }
 
     @MainActor
@@ -102,8 +100,7 @@ final class PlaybackAudioFocusTests: XCTestCase {
                 ]
             )
         )
-        XCTAssertTrue(pool.hasSystemPauseReason)
-        XCTAssertTrue(coordinator.pausedByInterruption)
+        XCTAssertFalse(pool.shouldPlayAudio)
 
         coordinator.handleAudioRouteChange(
             notification: Notification(
@@ -114,8 +111,7 @@ final class PlaybackAudioFocusTests: XCTestCase {
                 ]
             )
         )
-        XCTAssertFalse(pool.hasSystemPauseReason)
-        XCTAssertFalse(coordinator.pausedByInterruption)
+        XCTAssertTrue(pool.shouldPlayAudio)
     }
 }
 #endif

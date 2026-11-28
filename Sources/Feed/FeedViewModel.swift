@@ -60,22 +60,12 @@ final class FeedViewModel: ObservableObject {
             defer { isLoading = false }
             do {
                 try await loadShardedFeed()
+            } catch let mediaError as MediaException {
+                videos = []
+                error = mediaError.message
             } catch {
-                // Shards are an optimisation, not a requirement: the single
-                // manifest is still published and is still the fallback.
-                do {
-                    let loaded = try await client.listVideos(baseUrl: AppSettings.assetsBaseUrl)
-                    videos = loaded
-                    if videos.isEmpty {
-                        self.error = "服务器目录中无可用视频"
-                    }
-                } catch let mediaError as MediaException {
-                    videos = []
-                    self.error = mediaError.message
-                } catch {
-                    videos = []
-                    self.error = "读取视频列表失败"
-                }
+                videos = []
+                error = "读取视频列表失败"
             }
         }
     }
@@ -118,13 +108,6 @@ final class FeedViewModel: ObservableObject {
         if !force, let cached = cachedLease(for: id) {
             return .ready(cached)
         }
-        // A cold launch has no in-memory lease, and re-resolving costs a measured
-        // 2.0s. The signed URL already carries its own expiry, so a persisted one
-        // is exactly as valid as the one this process would fetch.
-        if !force, let persisted = ResolvedLeaseStore.shared.lease(for: id) {
-            resolvedMediaCache.put(key: id, lease: persisted)
-            return .ready(persisted)
-        }
         if let pending = inFlight[id], !force {
             if priority >= pending.priority {
                 return await pending.task.value
@@ -137,26 +120,22 @@ final class FeedViewModel: ObservableObject {
             // The app mints its own URLs now; there is no server to ask.
             do {
                 let content = try await DouyinClient.shared.content(for: id)
-                let lease = Lease(Self.media(from: content, id: id), expiresAt: Self.expiry(of: content))
-                ResolvedLeaseStore.shared.store(lease.value, for: id, expiresAt: lease.expiresAt)
+                // A detail URL always carries `x-expires`; a payload without one
+                // is anomalous and not worth a guessed lease lifetime.
+                guard let expiresAt = content.expiresAt else { return .notFound }
+                let lease = Lease(Self.media(from: content, id: id), expiresAt: expiresAt)
                 return .ready(lease)
             } catch let failure as DouyinClient.Failure {
                 switch failure {
                 case .notFound:
-                    // A post that vanished must not keep replaying from disk.
-                    ResolvedLeaseStore.shared.forget(id)
                     return .notFound
-                case .network:
-                    return .networkFailure
-                case .http(let statusCode):
-                    return .httpFailure(statusCode: statusCode)
-                case .malformed:
-                    return .invalidResponse
+                case .network, .http, .malformed:
+                    return .transient
                 }
             } catch is CancellationError {
                 return .cancelled
             } catch {
-                return .internalFailure
+                return .transient
             }
         }
         inFlight[id] = InFlight(requestId: requestId, priority: priority, task: task)
@@ -194,12 +173,6 @@ final class FeedViewModel: ObservableObject {
                 }
             )
         }
-    }
-
-    /// A signed URL lives as long as its `x-expires`; without one, assume the
-    /// old server default so a long session still refreshes.
-    private static func expiry(of content: MediaContent) -> Date {
-        content.expiresAt ?? Date().addingTimeInterval(TimeInterval(MediaClient.defaultTtlSeconds))
     }
 
     /// Cancels any in-flight resolution for `id` when the page is scrolled away.

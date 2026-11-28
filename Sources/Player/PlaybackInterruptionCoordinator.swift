@@ -16,24 +16,6 @@ import UIKit
 public final class PlaybackInterruptionCoordinator {
     public static let shared = PlaybackInterruptionCoordinator()
 
-    /// Explicit user intention, derived from the reducer state.
-    public var userPaused: Bool {
-        FeedPlayerPool.shared.userPaused
-    }
-
-    /// System/hardware pause (scene, call/Siri, route loss), derived from the
-    /// reducer state. User pause always wins for UI purposes.
-    public var pausedByInterruption: Bool {
-        guard !userPaused else { return false }
-        return FeedPlayerPool.shared.hasSystemPauseReason
-    }
-
-    /// Whether playback is allowed to resume automatically when the app or
-    /// audio session returns to active state.
-    public var shouldResumeOnActive: Bool {
-        !userPaused && pausedByInterruption
-    }
-
     private var observers: [NSObjectProtocol] = []
 
     public init() {
@@ -44,13 +26,6 @@ public final class PlaybackInterruptionCoordinator {
         for obs in observers {
             NotificationCenter.default.removeObserver(obs)
         }
-    }
-
-    // MARK: - User Intent
-
-    /// Records explicit user playback intent (e.g. tapped screen to play/pause).
-    public func setUserPaused(_ paused: Bool) {
-        FeedPlayerPool.shared.setUserPaused(paused)
     }
 
     // MARK: - Lifecycle & Hardware Notification Observers
@@ -150,17 +125,14 @@ public final class PlaybackInterruptionCoordinator {
         ) else {
             // Most commonly `.appWasSuspended`: the system can deliver this
             // without a matching `.ended`, so it must not become sticky state.
-            NSLog("[PlaybackInterruptionCoordinator] Ignoring non-playback interruption")
             return
         }
 
         switch event {
         case .interruptionBegan:
-            NSLog("[PlaybackInterruptionCoordinator] Audio session interruption began (call/alarm/siri)")
             FeedPlayerPool.shared.handleAudioInterruptionBegan()
 
         case .interruptionEnded(let shouldResume):
-            NSLog("[PlaybackInterruptionCoordinator] Audio session interruption ended (shouldResume=\(shouldResume))")
             FeedPlayerPool.shared.handleAudioInterruptionEnded(shouldResume: shouldResume)
 
         default:
@@ -177,11 +149,10 @@ public final class PlaybackInterruptionCoordinator {
 
         switch event {
         case .routeLost:
-            NSLog("[PlaybackInterruptionCoordinator] Audio route changed (headphones disconnected); pausing per Apple HIG")
+            // Apple HIG: losing headphones/Bluetooth must pause immediately.
             FeedPlayerPool.shared.handleAudioRouteLost()
 
         case .routeAvailable:
-            NSLog("[PlaybackInterruptionCoordinator] Audio route changed (headphones connected); clearing route pause")
             FeedPlayerPool.shared.handleAudioRouteAvailable()
 
         default:

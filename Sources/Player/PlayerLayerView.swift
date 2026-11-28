@@ -125,12 +125,6 @@ public final class PlayerLayerContainer: UIView {
         CATransaction.commit()
     }
 
-    /// No-op for caller compatibility: player layer remains attached throughout
-    /// system interruptions (notification pull-down, battery alerts, multitasking
-    /// card switcher, screen lock) so the paused progress frame is preserved without
-    /// flashing the first-frame poster image.
-    public func resetDetachedPlayer() {}
-
     deinit {
         readyObserver?.invalidate()
     }

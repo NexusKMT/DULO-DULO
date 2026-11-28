@@ -96,13 +96,4 @@ final class MP4BoxScannerTests: XCTestCase {
         data.append("moov".data(using: .isoLatin1)!)
         XCTAssertNil(MP4BoxScanner.moovEnd(in: data))
     }
-
-    func testParseMoovBoundaryStillAgreesWithTheScanner() {
-        var data = box("ftyp", size: 32, payload: 24)
-        data.append(box("moov", size: 2_022_417))
-        XCTAssertEqual(
-            MediaPreloadManager.parseMoovBoundary(in: data),
-            MP4BoxScanner.moovEnd(in: data)
-        )
-    }
 }

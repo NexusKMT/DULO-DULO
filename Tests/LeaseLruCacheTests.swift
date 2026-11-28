@@ -14,9 +14,9 @@ final class LeaseLruCacheTests: XCTestCase {
         XCTAssertEqual("first", cache["first"]?.value)
         cache.put(key: "third", lease: lease("third"))
 
-        XCTAssertTrue(cache.contains("first"), "the accessed lease stays resident")
-        XCTAssertFalse(cache.contains("second"), "the least-recently-used lease is evicted")
-        XCTAssertTrue(cache.contains("third"))
+        XCTAssertNotNil(cache["first"], "the accessed lease stays resident")
+        XCTAssertNil(cache["second"], "the least-recently-used lease is evicted")
+        XCTAssertNotNil(cache["third"])
         XCTAssertEqual(2, cache.size)
     }
 
@@ -26,7 +26,6 @@ final class LeaseLruCacheTests: XCTestCase {
         cache.put(key: "fresh", lease: Lease("fresh", expiresAt: Date().addingTimeInterval(100)))
 
         XCTAssertNil(cache["expired"])
-        XCTAssertFalse(cache.contains("expired"))
         XCTAssertEqual("fresh", cache["fresh"]?.value)
     }
 

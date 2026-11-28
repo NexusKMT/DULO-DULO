@@ -48,11 +48,7 @@ final class LeaseLruCache<T> {
         return entry
     }
 
-    func contains(_ key: String) -> Bool {
-        self[key] != nil
-    }
-
-    func put(key: String, lease: Lease<T>, nowElapsedMs: Int64 = 0) {
+    func put(key: String, lease: Lease<T>) {
         lock.lock()
         defer { lock.unlock() }
         entries[key] = lease

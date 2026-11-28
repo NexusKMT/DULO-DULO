@@ -19,7 +19,6 @@ struct FeedScreen: View {
                 VerticalPager(store: store, viewModel: viewModel)
                     .ignoresSafeArea()
                 #endif
-                FeedDebugHUD(store: store)
             }
             if viewModel.videos.isEmpty && !viewModel.isLoading {
                 statusOverlay

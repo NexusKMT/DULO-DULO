@@ -518,8 +518,6 @@ public final class LocalMediaProxyServer {
         contentType: String
     ) {
         var request = URLRequest(url: remoteUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.setValue(MediaNetworkHeaders.douyinUA, forHTTPHeaderField: "User-Agent")
-        request.setValue(MediaNetworkHeaders.douyinReferer, forHTTPHeaderField: "Referer")
         request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
 
         let semaphore = DispatchSemaphore(value: 0)

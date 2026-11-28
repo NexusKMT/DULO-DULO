@@ -2,9 +2,7 @@
 enum MediaResolution {
     case ready(Lease<ResolvedMedia>)
     case notFound
-    case httpFailure(statusCode: Int)
-    case networkFailure
-    case invalidResponse
-    case internalFailure
+    /// The wire failed in a way a retry can fix (network, HTTP status, bad payload).
+    case transient
     case cancelled
 }

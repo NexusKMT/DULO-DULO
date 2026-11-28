@@ -12,7 +12,6 @@ public enum AudioOwner: Equatable {
 /// Reasons why the current owner is not playing. A set is required because
 /// scene, interruption, route, and user intent can overlap.
 public enum AudioPauseReason: Hashable {
-    case user
     case sceneInactive
     case interruption
     case routeChange
@@ -21,30 +20,17 @@ public enum AudioPauseReason: Hashable {
 public struct AudioFocusState: Equatable {
     public var owner: AudioOwner
     public var pauseReasons: Set<AudioPauseReason>
-    public var epoch: UInt64
 
     public init(
         owner: AudioOwner = .idle,
-        pauseReasons: Set<AudioPauseReason> = [],
-        epoch: UInt64 = 0
+        pauseReasons: Set<AudioPauseReason> = []
     ) {
         self.owner = owner
         self.pauseReasons = pauseReasons
-        self.epoch = epoch
     }
 
     public var shouldPlay: Bool {
         owner != .idle && pauseReasons.isEmpty
-    }
-
-    public var isUserPaused: Bool {
-        pauseReasons.contains(.user)
-    }
-
-    public var hasSystemPauseReason: Bool {
-        pauseReasons.contains(.sceneInactive)
-            || pauseReasons.contains(.interruption)
-            || pauseReasons.contains(.routeChange)
     }
 }
 
@@ -52,8 +38,6 @@ public enum AudioFocusEvent: Equatable {
     case activateVideo(streamId: Int64)
     case activateGallery(streamId: Int64, bgmURL: URL?)
     case pageChanged
-    case userPause
-    case userPlay
     case sceneInactive
     case sceneActive
     case interruptionBegan
@@ -84,14 +68,7 @@ public enum AudioFocusReducer {
         case .activateVideo(let streamId):
             let newOwner = AudioOwner.video(streamId: streamId)
             if state.owner != newOwner {
-                let previous = state.owner
                 state.owner = newOwner
-                state.epoch &+= 1
-                // A real page change is new playback intent; a repeated cell
-                // refresh of the same owner must not clear a user pause.
-                if previous != .idle {
-                    state.pauseReasons.remove(.user)
-                }
             }
             return reconcile(state)
 
@@ -99,40 +76,22 @@ public enum AudioFocusReducer {
             let newOwner = AudioOwner.gallery(streamId: streamId, bgmURL: bgmURL)
             let ownerChanged = state.owner != newOwner
             if ownerChanged {
-                let previous = state.owner
                 state.owner = newOwner
-                state.epoch &+= 1
-                if previous != .idle {
-                    state.pauseReasons.remove(.user)
-                }
             }
             var effects: [AudioFocusEffect] = ownerChanged ? [.stopBGM] : []
             effects.append(contentsOf: reconcile(state))
             return effects
 
         case .pageChanged:
-            // Paging is a new ownership epoch and explicit user intent in the
-            // zero-UI feed. Revoke the previous owner before the new cell has
+            // Paging is new playback intent in the zero-UI feed. Revoke the previous owner before the new cell has
             // resolved its media, so a slow lease can never leave old BGM
             // playing into the next page. Clearing sticky system reasons here
             // is what lets a swipe recover from a headphone disconnect or an
             // interruption that ended without `.shouldResume`.
             state.owner = .idle
-            state.epoch &+= 1
-            state.pauseReasons.remove(.user)
             state.pauseReasons.remove(.interruption)
             state.pauseReasons.remove(.routeChange)
             return [.stopBGM, .pauseVideo]
-
-        case .userPause:
-            state.pauseReasons.insert(.user)
-            return pauseEffects(for: state.owner) + [.deactivateSession]
-
-        case .userPlay:
-            state.pauseReasons.remove(.user)
-            state.pauseReasons.remove(.interruption)
-            state.pauseReasons.remove(.routeChange)
-            return reconcile(state)
 
         case .sceneInactive:
             state.pauseReasons.insert(.sceneInactive)
@@ -170,10 +129,8 @@ public enum AudioFocusReducer {
             return reconcile(state)
 
         case .foregroundEntered:
-            // Returning from the background is explicit user intent. Do not
-            // clear `.user`: that remains reserved for real user pause/play
-            // controls (e.g. remote commands). `.sceneInactive` is cleared by
-            // the following sceneActive event, not here.
+            // Returning from the background is explicit user intent.
+            // `.sceneInactive` is cleared by the following sceneActive event.
             state.pauseReasons.remove(.interruption)
             state.pauseReasons.remove(.routeChange)
             return reconcile(state)
