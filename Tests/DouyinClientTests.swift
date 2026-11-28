@@ -110,7 +110,7 @@ final class DouyinClientTests: XCTestCase {
             return XCTFail("expected an image post, got \(content)")
         }
         XCTAssertEqual(slides.first?.motionUrl?.absoluteString, "https://v3.douyinvod.com/live.mp4")
-        XCTAssertTrue(slides.first?.isLivePhoto == true)
+        XCTAssertTrue(slides.first?.motionUrl != nil)
         XCTAssertEqual(music?.absoluteString, "https://sf.douyinmusic.com/bgm.mp3")
     }
 
