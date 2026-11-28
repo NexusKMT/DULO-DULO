@@ -284,7 +284,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         static let reuseId = "FeedVideoCell"
 
         // Single video mode views
-        let singleCoverImageView = UIImageView()
         let singlePlayerView = PlayerLayerContainer()
 
         // Gallery mode views (lazily created on demand for image gallery posts)
@@ -340,9 +339,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var currentSlideIndex: Int = 0
         private var isReconfiguring = false
         private var currentBgmUrl: String?
-        /// Poster mode for the current item when it differs from the item's own
-        /// mode, i.e. an image post whose first slide has its own `ar`.
-        private var coverContentMode: MediaContentMode?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -366,14 +362,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             contentView.clipsToBounds = false
 
             // 1. Single video mode setup
-            singleCoverImageView.backgroundColor = .black
-            // Neutral `.fit` only: `applyVideoGravityForCurrentItem()` resolves the
-            // item's `ar` and sets the real image mode before the cover is shown.
-            singleCoverImageView.contentMode = MediaContentMode.fit.imageContentMode
-            singleCoverImageView.isOpaque = true
-            singleCoverImageView.clipsToBounds = MediaContentMode.fit.clipsContent
-            contentView.addSubview(singleCoverImageView)
-
             singlePlayerView.backgroundColor = .clear
             singlePlayerView.alpha = 0.0
             singlePlayerView.clipsToBounds = false
@@ -416,7 +404,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             super.layoutSubviews()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            singleCoverImageView.frame = contentView.bounds
             singlePlayerView.frame = contentView.bounds
             if let cv = horizontalCollectionView, let layout = horizontalLayout {
                 cv.frame = contentView.bounds
@@ -445,15 +432,9 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
 
             detachPlayer()
-            singleCoverImageView.image = nil
-            // Neutral geometry for the outgoing item; `configure` re-applies the
-            // next item's mode before any of its pixels are shown.
-            singleCoverImageView.contentMode = MediaContentMode.fit.imageContentMode
-            singleCoverImageView.clipsToBounds = MediaContentMode.fit.clipsContent
             currentItem = nil
             resolvedPlayUrl = nil
             currentBgmUrl = nil
-            coverContentMode = nil
             cellMode = .unconfigured
 
             // CRITICAL: DO NOT call currentSlides.removeAll() or horizontalCollectionView.reloadData() here!
@@ -463,7 +444,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             horizontalCollectionView?.isHidden = true
-            singleCoverImageView.isHidden = false
             singlePlayerView.isHidden = false
             CATransaction.commit()
             isReconfiguring = false
@@ -479,7 +459,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.playerLayer.player = nil
             singlePlayerView.alpha = 0.0
             singlePlayerView.onReadyForDisplay = nil
-            singleCoverImageView.isHidden = false
         }
 
         // MARK: - Item-bound readiness (single video layer)
@@ -523,24 +502,22 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         /// Item swapped under us: readiness now belongs to the replaced item, so
-        /// hide the video, re-show the cover and wait for the new item's frame 0.
+        /// hide the video and wait for the new item's frame 0.
         private func handlePlayerItemChanged() {
             guard let slot = attachedSlot,
                   singlePlayerView.playerLayer.player === slot.player else { return }
             clearReadyState()
             guard singlePlayerView.isHidden == false else { return }
             singlePlayerView.alpha = 0.0
-            singleCoverImageView.isHidden = false
             // Rebind the failure watch to the new item, then wait for its frame.
             observeItemStatus(slot.player.currentItem, videoId: currentItem?.video.id)
             armReadyReveal()
         }
 
-        /// Cover visible, video hidden, reveal armed for the *next* item-bound
-        /// ready event. Idempotent: safe on every attach / role flip.
+        /// Video hidden, reveal armed for the *next* item-bound ready event.
+        /// Idempotent: safe on every attach / role flip.
         private func armReadyReveal() {
             singlePlayerView.alpha = 0.0
-            singleCoverImageView.isHidden = false
             singlePlayerView.onReadyForDisplay = { [weak self] in
                 self?.markReadyFromLayerCallback()
             }
@@ -548,8 +525,8 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         /// A layer that never flips `isReadyForDisplay` back to `false` on an item
-        /// swap emits no transition, so the cover would stay up forever. By this
-        /// point the new item's first frame has certainly been presented, so
+        /// swap emits no transition, so the reveal would stay armed forever. By
+        /// this point the new item's first frame has certainly been presented, so
         /// binding it and revealing is safe; the guard on the flag still applies.
         private func scheduleRevealBackstop() {
             revealSequence &+= 1
@@ -575,28 +552,18 @@ struct VerticalPager: UIViewControllerRepresentable {
             revealReadyLayer()
         }
 
-        /// Fade the layer in and retire the cover. Both steps re-check the bound
-        /// item: an item swap can land between the reveal and the fade completion.
+        /// Fade the layer in over the black cell background. The step re-checks
+        /// the bound item: an item swap can land mid-fade.
         private func revealReadyLayer() {
             guard let slot = attachedSlot, isLayerReady(for: slot.player) else { return }
-            guard singlePlayerView.alpha != 1.0 else {
-                singleCoverImageView.isHidden = true
-                return
-            }
+            guard singlePlayerView.alpha != 1.0 else { return }
             UIView.animate(withDuration: 0.12, delay: 0, options: [.curveLinear, .beginFromCurrentState]) {
                 self.singlePlayerView.alpha = 1.0
-            } completion: { [weak self] _ in
-                guard let self,
-                      let slot = self.attachedSlot,
-                      self.readyItem === slot.player.currentItem,
-                      self.singlePlayerView.playerLayer.isReadyForDisplay else { return }
-                self.singleCoverImageView.isHidden = true
             }
         }
 
-        /// The one resolution point for this cell. Video layer, cover image,
-        /// gallery slides and Live Photo layers all read a mode from here for the
-        /// same item, so cover → first frame can never change scale.
+        /// The one resolution point for this cell. Video layer, gallery slides
+        /// and Live Photo layers all read a mode from here for the same item.
         private var currentContentMode: MediaContentMode {
             VideoGravityPolicy.mode(forAspectRatio: currentItem?.video.aspectRatio)
         }
@@ -614,20 +581,9 @@ struct VerticalPager: UIViewControllerRepresentable {
         /// The fill policy lives on the view, not in the player pool:
         /// `slot.prepare(videoGravity:)` never reached the layer, so gravity is
         /// applied here, where the current item (and its `ar`) is known.
-        /// Applies the resolved mode to the single-video surfaces: the player
-        /// layer (gravity + clipping) and the cover image underneath it.
         private func applyVideoGravityForCurrentItem() {
             let mode = currentContentMode
             let gravity = mode.videoGravity
-            // An image post's poster *is* its first slide, so it belongs in that
-            // slide's box; otherwise the cover letterboxes and snaps to the
-            // gallery's crop on take-over.
-            let coverMode = coverContentMode ?? mode
-
-            // Cover first: it must already occupy its final fill/fit box before
-            // the layer fades in over it.
-            singleCoverImageView.contentMode = coverMode.imageContentMode
-            singleCoverImageView.clipsToBounds = coverMode.clipsContent
 
             // `resizeAspectFill` draws past the layer bounds: clip exactly when
             // the mode is fill, stay unclipped for fit.
@@ -715,20 +671,10 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentViewModel = viewModel
             currentStore = store
             let cachedLease = viewModel.cachedLease(for: item.video.id)
-            // A cached image post already knows its slides: the poster takes
-            // slide 0's mode instead of the post's (which is `.fit` for 图文).
-            // A video post keeps `nil`, i.e. the item's own mode.
-            coverContentMode = nil
-            if let cachedLease,
-               case .images(_, _, let cachedSlides) = cachedLease.value,
-               let firstSlide = cachedSlides.first {
-                coverContentMode = contentMode(for: firstSlide)
-            }
-            // Item switch: resolve geometry synchronously, before the cover probe
-            // below assigns an image. Deliberately only the single-video surfaces:
-            // the gallery collection view may still hold the *previous* item's
-            // slides, and the `.gallery` resolve branch re-modes them after its
-            // own reload. Nothing is inherited either way.
+            // Item switch: resolve geometry synchronously. Deliberately only the
+            // single-video surfaces: the gallery collection view may still hold the
+            // *previous* item's slides, and the `.gallery` resolve branch re-modes
+            // them after its own reload. Nothing is inherited either way.
             applyVideoGravityForCurrentItem()
             if let attached = attachedSlot,
                attached.currentStreamId != item.streamId {
@@ -739,14 +685,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             appliedRole = nil
             let streamId = item.streamId
             let video = item.video
-
-            // Fast synchronous RAM probe for cover
-            if let lease = cachedLease,
-               let coverStr = lease.value.coverImageUrl,
-               let coverUrl = URL(string: coverStr),
-               let cached = ImagePipeline.shared.cachedImage(for: coverUrl) {
-                singleCoverImageView.image = cached
-            }
 
             currentTask?.cancel()
             currentTask = Task { @MainActor [weak self] in
@@ -761,49 +699,31 @@ struct VerticalPager: UIViewControllerRepresentable {
                 guard self.currentItem?.streamId == streamId, let lease else { return }
 
                 switch lease.value {
-                case .video(let playUrl, let coverStr, _, _):
+                case .video(let playUrl, _, _):
                     self.cellMode = .video(playUrl: playUrl)
-                    self.coverContentMode = nil
                     self.currentSlides = []
                     self.currentSlideUrls = []
                     self.resolvedPlayUrl = playUrl
                     self.currentBgmUrl = nil
 
                     self.horizontalCollectionView?.isHidden = true
-                    self.singleCoverImageView.isHidden = false
                     self.singlePlayerView.isHidden = false
                     self.horizontalCollectionView?.reloadData()
                     // Re-resolve landing after a reuse (or after `ar` arrived):
-                    // re-assert the mode before the cover or the first frame shows.
+                    // re-assert the mode before the first frame shows.
                     self.applyVideoGravityForCurrentItem()
 
-                    // Start playback first; the cover sits below the player layer and
-                    // must never delay the first video frame on a slow image CDN.
                     self.refreshPlayback(store: store)
-
-                    if let coverStr, let coverUrl = URL(string: coverStr), self.singleCoverImageView.image == nil {
-                        if let cached = ImagePipeline.shared.cachedImage(for: coverUrl) {
-                            self.singleCoverImageView.image = cached
-                        } else {
-                            Task { @MainActor [weak self] in
-                                let image = await ImagePipeline.shared.loadImage(for: coverUrl)
-                                guard let self, self.currentItem?.streamId == streamId else { return }
-                                self.singleCoverImageView.image = image
-                            }
-                        }
-                    }
 
                 case .images(let urls, let music, let slides):
                     let effectiveSlides = slides.isEmpty ? urls.enumerated().map { GallerySlide(id: "\(video.id)_\($0)", imageUrl: $1) } : slides
                     self.cellMode = .gallery(slides: effectiveSlides, bgmUrl: music)
-                    self.coverContentMode = effectiveSlides.first.map { self.contentMode(for: $0) }
                     self.currentSlides = effectiveSlides
                     self.currentSlideUrls = effectiveSlides.compactMap { URL(string: $0.imageUrl) }
                     self.resolvedPlayUrl = nil
                     self.currentBgmUrl = music
 
                     let (_, galleryCv) = self.ensureGalleryViews()
-                    self.singleCoverImageView.isHidden = true
                     self.singlePlayerView.isHidden = true
                     galleryCv.isHidden = false
 
@@ -868,10 +788,9 @@ struct VerticalPager: UIViewControllerRepresentable {
                   let viewModel = currentViewModel,
                   let store = currentStore else { return }
             guard playbackRecoveryAttempts < Self.maxPlaybackRecoveryAttempts else {
-                // Give up on this page: keep the cover, stop the storm.
+                // Give up on this page: hide the video, keep the page black.
                 clearReadyState()
                 singlePlayerView.alpha = 0.0
-                singleCoverImageView.isHidden = false
                 return
             }
             playbackRecoveryAttempts += 1
@@ -888,18 +807,16 @@ struct VerticalPager: UIViewControllerRepresentable {
 
                 switch result {
                 case .ready(let lease):
-                    if case .video(let playUrl, _, _, _) = lease.value {
+                    if case .video(let playUrl, _, _) = lease.value {
                         self.resolvedPlayUrl = playUrl
                         self.cellMode = .video(playUrl: playUrl)
                         self.refreshPlayback(store: store)
                     }
                 case .notFound:
-                    // Skip is owned by the pager; leave the cover visible rather
-                    // than retrying the same dead URL forever. The cover must be
-                    // un-hidden too, otherwise the page stays black.
+                    // Skip is owned by the pager: hide the video rather than
+                    // retrying the same dead URL forever. The page stays black.
                     self.clearReadyState()
                     self.singlePlayerView.alpha = 0.0
-                    self.singleCoverImageView.isHidden = false
                 default:
                     break
                 }
@@ -1196,17 +1113,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         // MARK: - UICollectionViewDataSourcePrefetching
 
         func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-            for indexPath in indexPaths {
-                let index = indexPath.item
-                guard index >= 0, index < store.items.count else { continue }
-                let videoId = store.items[index].video.id
-                if let lease = viewModel.cachedLease(for: videoId),
-                   let coverStr = lease.value.coverImageUrl,
-                   let url = URL(string: coverStr) {
-                    ImagePipeline.shared.prefetch(urls: [url])
-                }
-            }
-
             // Warm the two nearest upcoming pages here, not at settle. One cold
             // page needs ~5s of first bytes (2.6-4.5s TTFB + transfer) on an edge
             // that has not answered before, while a swipe lands in 2-3s; starting
@@ -1368,28 +1274,22 @@ struct VerticalPager: UIViewControllerRepresentable {
             preloadAhead(from: index)
         }
 
-        /// Resolve one page and prefetch its cover, so landing on it pays
-        /// neither cost. Idempotent by construction: the resolve is shared
-        /// through the view model's in-flight map.
+        /// Resolve one page ahead of the swipe, so landing on it pays neither
+        /// the detail call nor the decode. Idempotent by construction: the
+        /// resolve is shared through the view model's in-flight map.
         func preloadPage(at index: Int) {
             guard index >= 0 && index < store.items.count else { return }
             let videoId = store.items[index].video.id
 
             Task { [weak viewModel] in
                 // Priority 1 for speculative background prewarming
-                let result = await viewModel?.resolveMedia(id: videoId, force: false, priority: 1)
-                guard case .ready(let lease) = result else { return }
-
-                if let coverStr = lease.value.coverImageUrl, let url = URL(string: coverStr) {
-                    ImagePipeline.shared.prefetch(urls: [url])
-                }
+                _ = await viewModel?.resolveMedia(id: videoId, force: false, priority: 1)
             }
         }
 
-        /// Resolve-and-cover lookahead for the next three pages. The resolve is
-        /// deduplicated in-flight, so the per-page cost is one detail call
-        /// through nec plus one cover fetch — cheap enough to run ahead of a
-        /// 2-3s swipe cadence.
+        /// Resolve lookahead for the next three pages: one detail call through
+        /// nec per page, deduplicated in-flight — cheap enough to run ahead of
+        /// a 2-3s swipe cadence.
         func preloadAhead(from index: Int) {
             preloadPage(at: index + 1)
             preloadPage(at: index + 2)

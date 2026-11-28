@@ -22,7 +22,6 @@ final class DouyinClientTests: XCTestCase {
         assertVideo(
             content,
             url: "https://v3.douyinvod.com/h264-1080.mp4?x-expires=1767225600",
-            cover: "https://p3.douyinpic.com/origin-cover.jpg",
             width: 1080,
             height: 1920
         )
@@ -36,7 +35,6 @@ final class DouyinClientTests: XCTestCase {
         assertVideo(
             content,
             url: "https://v3.douyinvod.com/h264-high.mp4",
-            cover: nil,
             width: 720,
             height: 1280
         )
@@ -49,7 +47,6 @@ final class DouyinClientTests: XCTestCase {
         assertVideo(
             content,
             url: "https://v3.douyinvod.com/plain.mp4",
-            cover: "https://p3.douyinpic.com/plain-cover.jpg",
             width: 1080,
             height: 1920
         )
@@ -241,17 +238,15 @@ final class DouyinClientTests: XCTestCase {
     private func assertVideo(
         _ content: MediaContent,
         url expectedUrl: String,
-        cover expectedCover: String?,
         width expectedWidth: Int,
         height expectedHeight: Int,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        guard case .video(let url, let cover, let width, let height) = content else {
+        guard case .video(let url, let width, let height) = content else {
             return XCTFail("expected a video, got \(content)", file: file, line: line)
         }
         XCTAssertEqual(url.absoluteString, expectedUrl, file: file, line: line)
-        XCTAssertEqual(cover?.absoluteString, expectedCover, file: file, line: line)
         XCTAssertEqual(width, expectedWidth, file: file, line: line)
         XCTAssertEqual(height, expectedHeight, file: file, line: line)
     }

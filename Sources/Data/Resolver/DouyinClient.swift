@@ -5,7 +5,7 @@ import Foundation
 
 /// Playable content for one Douyin aweme id.
 enum MediaContent: Equatable {
-    case video(url: URL, cover: URL?, width: Int, height: Int)
+    case video(url: URL, width: Int, height: Int)
 
     /// A 图文 post. `slides` is never empty; `music` is the background track that
     /// loops while the slides show.
@@ -27,7 +27,7 @@ extension MediaContent {
     /// `x-expires` query parameter Douyin puts on them.
     ///
     /// This is the earliest expiry across every URL in the content, because one
-    /// dead URL (a slide, the track, the cover) is enough to need a re-resolve.
+    /// dead URL (a slide, the track) is enough to need a re-resolve.
     /// `nil` when no URL carries `x-expires`: callers should then fall back to
     /// their own horizon (30 minutes matches what Douyin signs for).
     var expiresAt: Date? {
@@ -37,8 +37,8 @@ extension MediaContent {
     /// Every URL that has to stay alive for this content to render.
     var signedUrls: [URL] {
         switch self {
-        case .video(let url, let cover, _, _):
-            return [url] + (cover.map { [$0] } ?? [])
+        case .video(let url, _, _):
+            return [url]
         case .images(let slides, let music):
             let stills = slides.map(\.imageUrl)
             let motions = slides.compactMap(\.motionUrl)
@@ -206,10 +206,8 @@ struct DouyinClient {
 
     private static func videoContent(_ video: Video) -> MediaContent? {
         guard let url = playURL(of: video) else { return nil }
-        let cover = firstURL([video.originCover, video.dynamicCover, video.cover])
         return .video(
             url: url,
-            cover: cover,
             width: video.width ?? 0,
             height: video.height ?? 0
         )
@@ -267,15 +265,6 @@ struct DouyinClient {
     private static func looksLikeH265(url: String, gearName: String?) -> Bool {
         let haystack = (url + " " + (gearName ?? "")).lowercased()
         return haystack.contains("h265") || haystack.contains("hvc1") || haystack.contains("bytevc1")
-    }
-
-    private static func firstURL(_ holders: [URLList?]) -> URL? {
-        for holder in holders {
-            if let raw = holder?.urlList?.first, !raw.isEmpty, let url = URL(string: raw) {
-                return url
-            }
-        }
-        return nil
     }
 
     private struct Rendition {
@@ -346,9 +335,6 @@ private struct Video: Decodable {
     /// H.264 address. Present on every payload inspected, including the ones whose
     /// `bit_rate` list is H.265-only.
     let playAddrH264: URLList?
-    let originCover: URLList?
-    let dynamicCover: URLList?
-    let cover: URLList?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -357,18 +343,13 @@ private struct Video: Decodable {
         bitRate = try? container.decode([BitRate].self, forKey: .bitRate)
         playAddr = try? container.decode(URLList.self, forKey: .playAddr)
         playAddrH264 = try? container.decode(URLList.self, forKey: .playAddrH264)
-        originCover = try? container.decode(URLList.self, forKey: .originCover)
-        dynamicCover = try? container.decode(URLList.self, forKey: .dynamicCover)
-        cover = try? container.decode(URLList.self, forKey: .cover)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case width, height, cover
+        case width, height
         case bitRate = "bit_rate"
         case playAddr = "play_addr"
         case playAddrH264 = "play_addr_h264"
-        case originCover = "origin_cover"
-        case dynamicCover = "dynamic_cover"
     }
 }
 
@@ -428,8 +409,8 @@ private struct Music: Decodable {
     }
 }
 
-/// The `{ "url_list": [...] }` shape every CDN reference uses — covers, covers'
-/// motion twins, play addresses, music, slide images.
+/// The `{ "url_list": [...] }` shape every CDN reference uses — play
+/// addresses, music, slide images.
 private struct URLList: Decodable {
     let urlList: [String]?
 

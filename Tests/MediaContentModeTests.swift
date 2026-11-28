@@ -9,7 +9,7 @@ import UIKit
 #endif
 
 /// Regression coverage for the single decision that drives *every* media
-/// surface: video layer gravity, cover/gallery image content mode and host-view
+/// surface: video layer gravity, gallery image content mode and host-view
 /// clipping.
 ///
 /// Contract (`Dulo-server/docs/video-layout.md`): `ar = width / height`;
