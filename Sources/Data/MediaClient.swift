@@ -47,26 +47,54 @@ struct MediaClient {
 
     /// Loads the identity list from `{base}/manifest.json`.
     ///
-    /// The manifest is a static file with an ETag, so the request revalidates
-    /// instead of re-downloading 6.8 MB: a 304 replays the cached body.
-    func listVideos(baseUrl: String) async throws -> [VideoItem] {
+    /// Revalidation is ours, not URLSession's: `.reloadRevalidatingCacheData` is
+    /// documented as unimplemented, and a 6.8MB body is over URLCache's 5% disk
+    /// rule anyway. The body + sidecar live in `ManifestCache`.
+    func listVideos(baseUrl: String, cache: ManifestCache = .standard()) async throws -> [VideoItem] {
         let base = try Self.serverBase(baseUrl)
         let manifestUrl = base.appendingPathComponent("manifest.json")
-        var request = URLRequest(
-            url: manifestUrl,
-            cachePolicy: .reloadRevalidatingCacheData,
-            timeoutInterval: 20
-        )
+        let meta = cache.sidecar
+
+        var request = URLRequest(url: manifestUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "GET"
+        if let etag = meta?.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        if let lastModified = meta?.lastModified {
+            request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+        }
+
         let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw MediaException("获取媒体清单异常: HTTP \(http.statusCode)")
+        let http = response as? HTTPURLResponse
+        switch http?.statusCode ?? 0 {
+        case 304:
+            guard let cached = cache.validatedBody() else { throw MediaException("媒体清单缓存不可用") }
+            return try await Self.decode(cached)
+        case 200:
+            // Decode first: a malformed payload must not evict a working cache.
+            let items = try await Self.decode(data)
+            try? cache.store(
+                body: data,
+                etag: http?.value(forHTTPHeaderField: "ETag"),
+                lastModified: http?.value(forHTTPHeaderField: "Last-Modified")
+            )
+            return items
+        default:
+            if let cached = cache.validatedBody() {
+                return try await Self.decode(cached)
+            }
+            throw MediaException("获取媒体清单异常: HTTP \(http?.statusCode ?? 0)")
         }
-        let manifest = try JSONDecoder().decode(ManifestResponse.self, from: data)
-        if manifest.schemaVersion != 1 {
-            throw MediaException("媒体清单版本不支持: \(manifest.schemaVersion)")
-        }
-        return manifest.items.map { VideoItem(id: $0.id, title: $0.title, aspectRatio: $0.ar) }
+    }
+
+    /// 6.8MB of JSON: decode off the main thread, and keep the schema gate here so
+    /// a future schema fails loudly instead of rendering a half-empty feed.
+    private static func decode(_ data: Data) async throws -> [VideoItem] {
+        try await Task.detached(priority: .utility) {
+            let manifest = try JSONDecoder().decode(ManifestResponse.self, from: data)
+            if manifest.schemaVersion != 1 {
+                throw MediaException("媒体清单版本不支持: \(manifest.schemaVersion)")
+            }
+            return manifest.items.map { VideoItem(id: $0.id, title: $0.title, aspectRatio: $0.ar) }
+        }.value
     }
 
 }

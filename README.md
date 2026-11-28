@@ -4,7 +4,7 @@ SwiftUI 全量重写的 Dulo iOS 客户端（Android 版：`dev.dulo.player`）�
 
 ## 架构
 
-- `Sources/Data` — 清单/解析/lease 数据层：`/manifest.json` 身份列表（ETag 命中即 304）；播放地址由 `DouyinClient` 在 App 内直连抖音铸造（slim detail，App feed 兜底），不再有 `/resolve` 接口；确定性 LRU lease 缓存，播放页在过期前 60s 尝试续期。
+- `Sources/Data` — 清单/解析/lease 数据层：`/manifest.json` 身份列表（自管 ETag + sidecar，命中即 304，不走 URLCache）；播放地址由 `DouyinClient` 在 App 内直连抖音铸造（仅 App feed），不再有 `/resolve` 接口；确定性 LRU lease 缓存，播放页在过期前 60s 尝试续期。
 - `Sources/Feed` — 流存储、乱序队列、`UICollectionView` 垂直分页；每页使用 player pool 的 AVPlayer，预加载邻居页。播放 item 失败时带 `force` 重新走 App 内解析器，并用新 URL 重建 item。
 - `Sources/Player` — 播放 URL 统一经过本地 HTTP 代理；UA/Referer 由代理注入上游 CDN，不依赖 AVURLAsset 的非公开 header 选项。
 - 音频焦点是单一 owner 状态机；系统中断或耳机拔出后保持暂停，滑动翻页、真正回到前台、插回耳机或显式播放才会恢复，同一页不会自动外放。
