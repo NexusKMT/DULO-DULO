@@ -1375,13 +1375,23 @@ struct VerticalPager: UIViewControllerRepresentable {
                 let index = indexPath.item
                 guard index >= 0, index < store.items.count else { continue }
                 let videoId = store.items[index].video.id
-                // Cache hit only: prefetch cover image if already resolved.
-                // Do NOT fire uncached /resolve requests to protect the server's Dual-Tab priority queue.
-                if let lease = viewModel.cachedLease(for: videoId) {
-                    if let coverStr = lease.value.coverImageUrl, let url = URL(string: coverStr) {
-                        ImagePipeline.shared.prefetch(urls: [url])
-                    }
+                if let lease = viewModel.cachedLease(for: videoId),
+                   let coverStr = lease.value.coverImageUrl,
+                   let url = URL(string: coverStr) {
+                    ImagePipeline.shared.prefetch(urls: [url])
                 }
+            }
+
+            // Warm the two nearest upcoming pages here, not at settle. One cold
+            // page needs ~5s of first bytes (2.6-4.5s TTFB + transfer) on an edge
+            // that has not answered before, while a swipe lands in 2-3s; starting
+            // at finger-lift cannot close that gap on its own.
+            let upcoming = indexPaths
+                .map(\.item)
+                .filter { $0 >= 0 && $0 < store.items.count }
+                .sorted()
+            for index in upcoming.prefix(2) {
+                preloadPage(at: index)
             }
         }
 
