@@ -59,7 +59,7 @@ final class TelemetryEventTests: XCTestCase {
 
         let attributes = try XCTUnwrap(json["attributes"] as? [String: Any])
         XCTAssertEqual(attributes["failure.kind"] as? String, "not_found")
-        XCTAssertEqual(attributes["transport"] as? String, "app_feed")
+        XCTAssertEqual(attributes["transport"] as? String, "web_detail")
     }
 
     func testEventNamesAreStaticDuloNames() {

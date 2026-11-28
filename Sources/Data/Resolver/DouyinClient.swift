@@ -49,13 +49,17 @@ extension MediaContent {
 
 /// Resolves one Douyin aweme id into playable content, in-app.
 ///
-/// Two transports, in order:
-/// 1. the Android app feed — the happy path. Fast (~200 ms), the official app
-///    protocol, carries videos and image posts. Best-effort: for ~5% of ids the
-///    response is a recommendation list that does not include the requested post.
-/// 2. the web detail endpoint, slim anonymous form — the fallback for those
-///    misses. An exact per-id lookup, and the only payload with a real rendition
-///    ladder (multiple `bit_rate` gears, H.264 included).
+/// One wire: the nec-fronted detail route. The app speaks plain HTTP to Caddy
+/// on the LAN (`/detail/{id}`); the douyin-facing consumer shape — path, query,
+/// UA, and the `open.douyin.com` Origin/Referer pair the Argus gate actually
+/// checks — lives in `/srv/dulo-static/Caddyfile`, so a profile change is a
+/// Caddyfile edit, never an app release.
+///
+/// Why not the app feed that preceded it (measured 2026-11-28): the feed
+/// assembles a recommendation list per call — 2.6–3.3 s server-side, ~5% of
+/// requested ids simply not in the response, and a single 540p H.265 gear. The
+/// detail lookup is exact (661 ms server-side), carries a full rendition
+/// ladder with H.264, and serves 图文 with music.
 ///
 /// Nothing is cached here: every call mints fresh, expiring CDN URLs, which is
 /// what the deleted server did on the app's behalf.
@@ -69,36 +73,12 @@ struct DouyinClient {
         case malformed
     }
 
-    /// The wire a resolve came back on. `app_feed` is the happy path;
-    /// `web_detail` is the fallback that covered a feed miss.
-    enum Transport: String {
-        case appFeed = "app_feed"
-        case webDetail = "web_detail"
-    }
-
-    /// What `content(for:)` hands back: the playable content plus the transport
-    /// it arrived on — telemetry needs the wire, the player needs the content.
-    struct Resolved {
-        let content: MediaContent
-        let transport: Transport
-    }
-
     static let shared = DouyinClient()
 
-    /// 12 s: when the endpoint answers at all it answers in well under a second.
+    /// 12 s: the fronted wire answers in well under a second warm; the budget
+    /// covers one cold upstream handshake without hanging a page on a dead LAN
+    /// box forever.
     static let requestTimeout: TimeInterval = 12
-
-    /// A current desktop Chrome. Douyin rejects older shared identities on the
-    /// detail endpoint, and the UA has to match the Origin/Referer pair below.
-    static let webUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
-
-    /// The app identity the mobile feed endpoint expects.
-    static let appUserAgent = "com.ss.android.ugc.aweme/300201 (Linux; U; Android 13; "
-        + "zh_CN; Pixel 7; Build/TQ3A.230805.001)"
-
-    /// The app-feed mirror, primary host first, then its twin.
-    static let feedHosts = ["aweme.snssdk.com", "api5-normal-c-lf.amemv.com"]
 
     let session: URLSession
 
@@ -110,52 +90,17 @@ struct DouyinClient {
         self.init(session: URLSession(configuration: Self.makeConfiguration()))
     }
 
-    /// Resolves `awemeId` into playable content plus the transport it arrived on.
+    /// Resolves `awemeId` into playable content.
     ///
     /// - Throws: `Failure` for any outcome that is not content. A cancelled task
     ///   surfaces as `CancellationError` rather than `.network`, so a caller can
-    ///   tell "the page scrolled away" from "Douyin is unreachable".
-    func content(for awemeId: String) async throws -> Resolved {
-        do {
-            return try await contentFromFeed(awemeId: awemeId)
-        } catch let primary as Failure {
-            // The feed's miss is a coverage gap, not a block: the same id fails
-            // on every client stack and the detail lookup recovers it (measured
-            // 2026-11-28, three stacks, two egress IPs). Only a `Failure` falls
-            // through; Cancellation propagates untouched.
-            do {
-                return try await contentFromDetail(awemeId: awemeId)
-            } catch {
-                throw primary
-            }
-        }
-    }
-
-    // MARK: - Transports
-
-    private func contentFromFeed(awemeId: String) async throws -> Resolved {
-        var lastFailure = Failure.notFound
-        for host in Self.feedHosts {
-            do {
-                let request = try Self.feedRequest(awemeId: awemeId, host: host)
-                let data = try await fetch(request)
-                return Resolved(
-                    content: try Self.content(fromFeed: data, awemeId: awemeId),
-                    transport: .appFeed
-                )
-            } catch let failure as Failure {
-                lastFailure = failure
-            } catch {
-                throw error // Cancellation: do not try the next host.
-            }
-        }
-        throw lastFailure
-    }
-
-    private func contentFromDetail(awemeId: String) async throws -> Resolved {
+    ///   tell "the page scrolled away" from "the wire is unreachable".
+    func content(for awemeId: String) async throws -> MediaContent {
+        // One request on one wire. No fallback chain to hide behind: a miss
+        // here is a real miss, and Cancellation propagates untouched.
         let request = try Self.detailRequest(awemeId: awemeId)
         let data = try await fetch(request)
-        return Resolved(content: try Self.content(fromDetail: data), transport: .webDetail)
+        return try Self.content(fromDetail: data)
     }
 
     private func fetch(_ request: URLRequest) async throws -> Data {
@@ -181,53 +126,22 @@ struct DouyinClient {
 
     // MARK: - Request shape
     //
-    // Internal, not private: `DouyinClientTests` asserts the exact shape here,
-    // because getting it wrong is what makes the endpoint answer 403.
-
-    static func feedRequest(awemeId: String, host: String) throws -> URLRequest {
-        guard isPlausible(awemeId: awemeId) else { throw Failure.notFound }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = host
-        components.path = "/aweme/v1/feed/"
-        // Here the device parameters *are* the identity we claim: the Android app.
-        components.queryItems = [
-            URLQueryItem(name: "aweme_id", value: awemeId),
-            URLQueryItem(name: "count", value: "1"),
-            URLQueryItem(name: "aid", value: "1128"),
-            URLQueryItem(name: "version_code", value: "300201"),
-            URLQueryItem(name: "device_platform", value: "android"),
-            URLQueryItem(name: "os", value: "android"),
-        ]
-        guard let url = components.url else { throw Failure.malformed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        request.setValue(appUserAgent, forHTTPHeaderField: "user-agent")
-        request.setValue("application/json", forHTTPHeaderField: "accept")
-        return request
-    }
+    // Internal, not private: `DouyinClientTests` asserts the exact LAN shape
+    // here. The upstream shape is Caddy's to own — see the wire notes below.
 
     static func detailRequest(awemeId: String) throws -> URLRequest {
         guard isPlausible(awemeId: awemeId) else { throw Failure.notFound }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "www.douyin.com"
-        components.path = "/aweme/v1/web/aweme/detail/"
-        // Exactly two parameters. The browser client's device_platform /
-        // version_code / screen_width set is what trips the Argus gate.
-        components.queryItems = [
-            URLQueryItem(name: "aweme_id", value: awemeId),
-            URLQueryItem(name: "aid", value: "6383"),
-        ]
+        // A plain LAN GET: the douyin-facing shape (path, query, UA, and the
+        // open.douyin.com Origin/Referer the Argus gate switches on) is pinned
+        // in nec's Caddyfile, so the app cannot get it wrong or drift it.
+        guard var components = URLComponents(string: AppSettings.assetsBaseUrl) else {
+            throw Failure.malformed
+        }
+        components.path = "/detail/\(awemeId)"
         guard let url = components.url else { throw Failure.malformed }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = requestTimeout
-        // No cookies, no signature: this is the anonymous slim form.
-        request.setValue(webUserAgent, forHTTPHeaderField: "user-agent")
-        request.setValue("https://open.douyin.com", forHTTPHeaderField: "origin")
-        request.setValue("https://open.douyin.com", forHTTPHeaderField: "referer")
         request.setValue("application/json", forHTTPHeaderField: "accept")
         return request
     }
@@ -236,8 +150,9 @@ struct DouyinClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = requestTimeout
         configuration.timeoutIntervalForResource = requestTimeout * 2
-        // Signed URLs expire and cookies are the identity the WAF validates, so
-        // this session keeps neither: every resolve is a fresh mint.
+        // The wire is the LAN route; the douyin-facing identity is Caddy's.
+        // Cookie-less and cache-less still: signed URLs expire, and a lease
+        // is only ever a fresh mint.
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpCookieStorage = nil
@@ -258,28 +173,8 @@ struct DouyinClient {
     // Internal, not private: these are the pure seams `DouyinClientTests` drives
     // with fixture bodies. The DTOs they decode stay private to this file.
 
-    /// Maps a `/aweme/v1/feed/` body onto content for exactly `awemeId`.
-    static func content(fromFeed data: Data, awemeId: String) throws -> MediaContent {
-        let envelope: FeedEnvelope
-        do {
-            envelope = try JSONDecoder().decode(FeedEnvelope.self, from: data)
-        } catch {
-            throw Failure.malformed
-        }
-        guard let statusCode = envelope.statusCode, statusCode == 0 else { throw Failure.notFound }
-        guard let entries = envelope.awemeList else { throw Failure.notFound }
-        // `count=1` is a hint, not a contract: match on the id instead of taking
-        // the first entry, which may be a recommendation.
-        guard let entry = entries.first(where: { $0.awemeId == awemeId }) else {
-            throw Failure.notFound
-        }
-        // 图文 posts travel through this same endpoint: `images` wins over the
-        // synthetic `video` block the post also carries, exactly like the post's
-        // own player. Requiring `video` here dropped every gallery on the floor.
-        return try media(from: entry)
-    }
-
-    /// Maps a `/aweme/v1/web/aweme/detail/` body onto content.
+    /// Maps a `/aweme/v1/web/aweme/detail/` body — as the fronted route relays
+    /// it — onto content.
     static func content(fromDetail data: Data) throws -> MediaContent {
         let envelope: DetailEnvelope
         do {
@@ -420,22 +315,6 @@ private struct DetailEnvelope: Decodable {
     private enum CodingKeys: String, CodingKey {
         case statusCode = "status_code"
         case awemeDetail = "aweme_detail"
-    }
-}
-
-private struct FeedEnvelope: Decodable {
-    let statusCode: Int?
-    let awemeList: [Aweme]?
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        statusCode = container.lenientInt(.statusCode)
-        awemeList = try? container.decode([Aweme].self, forKey: .awemeList)
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case statusCode = "status_code"
-        case awemeList = "aweme_list"
     }
 }
 
@@ -601,79 +480,30 @@ private extension KeyedDecodingContainer {
     }
 }
 
-// MARK: - Request shape, and why it looks like this
+// MARK: - The wire, end to end
 //
-// The feed is spoken the way the Android app speaks it: the device parameters
-// *are* the identity claimed, no cookies ride along, and no signature exists in
-// that protocol at all. It stays the primary because it is the fast, official
-// path — and best-effort: ~5% of ids come back as recommendations only
-// (measured 2026-11-28 across three client stacks and two egress IPs).
+// App side (this file): a plain GET to `{assetsBase}/detail/{aweme_id}` on the
+// LAN. No douyin headers, no query building, nothing to get wrong.
 //
-// The web detail endpoint answers those misses, and it is called in its *slim*
-// form: `aweme_id` + `aid=6383` only, with a current desktop Chrome UA and an
-// `open.douyin.com` Origin/Referer. That combination is served anonymously.
-// Asking the same endpoint the way the browser client does — the full
-// `device_platform` / `version_code` / `screen_width` / `browser_version`
-// parameter set — is what makes ArgusSecurityPlugin reject the call with
-// `403 Sign Invalid` (measured 2026-11-28: same browser, same cookies, same
-// egress; slim 4/4, the fat form 403), because those parameters promise a
-// signed web session we do not have. So we send no cookies, no
-// `X-Bogus`/`a_bogus` signature, and no device parameters; the `URLSession`
-// is cookie-less and cache-less (signed URLs expire, cookies are the identity
-// the WAF validates).
+// Server side (/srv/dulo-static/Caddyfile, on nec): `/detail/{id}` rewrites to
+// `www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id={id}&aid=6383` and pins
+// the upstream headers — a current desktop Chrome UA plus
+// `Origin/Referer: https://open.douyin.com`.
 //
-// MARK: - Integration notes
+// Why that pair is load-bearing (isolated 2026-11-28, same egress, same
+// cookies): the Argus gate on the detail endpoint switches on the
+// Origin/Referer — not on parameters, not on cookies. `open.douyin.com` selects
+// the open-platform consumer profile, which Douyin serves anonymously because
+// third-party embeds cannot mint UIFIDs. The web-client profile (`www.douyin.com`
+// or no Origin) demands the uifid + signature stack and answers
+// `403 Uifid Not Found` / `403 Sign Invalid`. Fat parameters and a ttwid cookie
+// both ride along fine behind the open Origin; the "parameter set trips the
+// gate" story that once deleted this whole path was a misattribution.
 //
-// The FastAPI service is being deleted; Caddy will serve `/manifest.json` and
-// front the two POST sinks. These are the call sites that must change, and what
-// each one becomes. Nothing in this file touches them.
-//
-// 1. `FeedViewModel.resolveMedia(id:force:priority:)` (Sources/Feed/FeedViewModel.swift)
-//    becomes `func content(for id: String, force: Bool = false) async -> Result<MediaContent, DouyinClient.Failure>`
-//    backed by `DouyinClient.shared.content(for:)`:
-//    - keep the in-flight singleflight map and the LRU cache — both are client
-//      concerns and stay; retype the cache from `LeaseLruCache<ResolvedMedia>` to
-//      `LeaseLruCache<MediaContent>`;
-//    - `force` now means "ignore my own cache" only, since there is no server
-//      cache left to bypass;
-//    - the freshness horizon comes from `MediaContent.expiresAt` (the `x-expires`
-//      of the signed URLs), falling back to 30 minutes when it is nil; the 60 s
-//      renewal margin stays as is;
-//    - `priority` (0 = VIP, 1 = prewarm) existed only to order the server's queue.
-//      Drop it: prewarming is just resolving early, and the callers already decide
-//      when that happens.
-//
-// 2. `FeedScreen` dislike (`FeedDebugHUD.recordDislike(_:)`, Sources/Feed/FeedScreen.swift)
-//    keeps the same POST — `POST {assetsBase}/dislike/{id}` — but it now lands on
-//    the Caddy sink instead of FastAPI, so the HUD code itself does not change.
-//    While that file is open, move the inline `URLSession.shared.data(for:)` into
-//    a `MediaClient.postDislike(id:)` so the endpoint lives in one place.
-//
-// 3. `AppSettings.serverBaseUrl` (Sources/Data/AppSettings.swift) stops being a
-//    resolve backend. Rename it to `assetsBaseUrl` (its only jobs from now on:
-//    `/manifest.json` and the two POST sinks), and note that the comments around
-//    the old value — "the manifest server" — are still true only for those three
-//    routes. No behaviour change: same host, Caddy on 80/443 in front.
-//
-// 4. `RemoteTelemetryExporter` (Sources/Data/Telemetry/RemoteTelemetryExporter.swift,
-//    lines 73 and 91) builds `\(AppSettings.serverBaseUrl)/api/telemetry` twice.
-//    The path and body stay identical; only the constant rename in (3) applies,
-//    plus a comment that the route is now a Caddy reverse proxy to a tiny sink.
-//
-// Delete along with the server: `MediaClient.resolveMedia` (server response
-// shape), `ResolveResponse` and `SlideResponse` (pure wire mirrors, in
-// ManifestResponse.swift), and `MediaResolution` (its `.internalFailure` /
-// `.cancelled` cases exist to translate the server's answers). `ResolvedMedia`
-// and `GallerySlide` are the same kind of artifact — string URLs, plus a `id`
-// field whose only job was to be a server-side cache hint — and can go once
-// `VerticalPager` renders `MediaContent`/`ImageSlide` directly; `VerticalPager`
-// is not edited here. `Lease` is *almost* client-side: `expiresAt`/`isFresh` are
-// genuine, but `expiresAtElapsedMs` and `isFresh(nowElapsedMs:)` only exist
-// because the server sent `ttlSeconds`, so drop those overloads with the rest.
-// `LeaseLruCache` is client-side and stays.
-//
-// One thing not carried over from the server: its pacing and cooldown (minimum
-// 800 ms between calls, exponential backoff after a block). The feed fans out to
-// N+1 prefetches, so tripping Argus is now the app's risk to manage — a simple
-// gate in `DouyinClient` (space requests, back off on `.http(403)` / soft block)
-// is the natural next step, deliberately left out of this file.
+// Failure ladder the app can see: `.http(502/504)` — Caddy could not reach
+// douyin; `.notFound` with a 200 and a `status_code != 0` — douyin's own
+// "no such aweme" (sc=5 on garbage ids); `.notFound` with a 200 and no
+// `status_code` at all — the soft block, i.e. the profile is being tightened;
+// `.malformed` — not JSON. If the slim profile dies, the fix is a Caddyfile
+// edit (swap the consumer profile, attach the browser-minted uifid, or add a
+// feed route server-side) — never an app release.

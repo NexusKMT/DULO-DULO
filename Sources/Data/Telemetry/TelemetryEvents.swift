@@ -56,12 +56,12 @@ enum Telemetry {
         }
     }
 
-    /// The wire that answered a resolve. `app_feed` is the happy path;
-    /// `web_detail` is the slim fallback that covers the feed's coverage-gap
-    /// misses. The dimension keeps those two honest on a dashboard — and proves
-    /// the old `/resolve/{id}` server path never comes back unnoticed.
+    /// The wire that answered a resolve. One value, deliberately: the app knows
+    /// exactly one wire (the nec-fronted detail route). If a second value ever
+    /// appears here, the wire changed — which is exactly what a dashboard
+    /// should notice. The old server `/resolve/{id}` path and the app-feed
+    /// transport are values that can never occur again.
     enum ResolveTransport: String {
-        case appFeed = "app_feed"
         case webDetail = "web_detail"
     }
 
@@ -175,7 +175,7 @@ enum Telemetry {
     static func resolve(
         durationMs: Double,
         renditions: Int,
-        transport: ResolveTransport = .appFeed,
+        transport: ResolveTransport = .webDetail,
         status: Int? = nil,
         failure: ResolveFailure? = nil
     ) -> TelemetryEvent {

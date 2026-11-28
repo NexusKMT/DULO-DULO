@@ -8,11 +8,11 @@ import Foundation
 #endif
 
 /// Fixture-driven tests for `DouyinClient`. No network: every case drives the
-/// pure decoding seams with an inline body, and the request-shape tests read
+/// pure decoding seam with an inline body, and the request-shape test reads
 /// the `URLRequest` that would be sent without sending it.
 final class DouyinClientTests: XCTestCase {
 
-    // MARK: - Detail fallback: videos
+    // MARK: - Videos
 
     /// Two renditions, one H.265. The H.265 one has the higher bitrate, and must
     /// still lose: hardware that can play it is the minority on this fleet.
@@ -55,7 +55,40 @@ final class DouyinClientTests: XCTestCase {
         )
     }
 
-    // MARK: - Detail fallback: image posts
+    // MARK: - Rendition edge cases
+    //
+    // Production ladders are often H.265-only, with the H.264 address in its
+    // own `play_addr_h264` field that nobody who trusted `bit_rate` alone ever
+    // read. These two cases pin the escape hatches.
+
+    func testH265OnlyLadderFallsBackToH264Address() throws {
+        let body = Data("""
+        {"status_code":0,"aweme_detail":{"aweme_id":"1","video":{
+          "width":1080,"height":1920,
+          "bit_rate":[{"gear_name":"adapt_540_1","bit_rate":1087191,"is_h265":1,
+                       "play_addr":{"url_list":["https://v26-colds.douyinvod.com/hevc.mp4"]}}],
+          "play_addr_h264":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=h264"]},
+          "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}}
+        """.utf8)
+        let content = try DouyinClient.content(fromDetail: body)
+        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
+        XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=h264")
+        XCTAssertFalse(url.absoluteString.contains("hevc.mp4"))
+    }
+
+    func testH265OnlyLadderWithoutH264AddressFallsBackToPlayAddr() throws {
+        let body = Data("""
+        {"status_code":0,"aweme_detail":{"aweme_id":"1","video":{
+          "bit_rate":[{"bit_rate":500000,"is_h265":1,
+                       "play_addr":{"url_list":["https://v26-colds.douyinvod.com/hevc.mp4"]}}],
+          "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}}
+        """.utf8)
+        let content = try DouyinClient.content(fromDetail: body)
+        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
+        XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=default")
+    }
+
+    // MARK: - Image posts
 
     /// Three slides, three orientations, one of them a Live Photo — and a sibling
     /// `video` block that must be ignored because the post is 图文.
@@ -103,7 +136,18 @@ final class DouyinClientTests: XCTestCase {
         XCTAssertNil(music)
     }
 
-    // MARK: - Detail fallback: failures
+    /// An image post whose only slide has no usable URL is not renderable; it must
+    /// fail loudly instead of showing a blank poster.
+    func testImagePostWithoutUsableSlideIsNotFound() {
+        let body = Data("""
+        {"status_code":0,"aweme_detail":{"aweme_id":"1","images":[{"url_list":[]}]}}
+        """.utf8)
+        assertFailure(.notFound) {
+            try DouyinClient.content(fromDetail: body)
+        }
+    }
+
+    // MARK: - Failures
 
     /// A 200 whose body carries no `status_code` is Douyin's soft block for a
     /// burnt identity — no content, but nothing malformed about the transport.
@@ -138,251 +182,54 @@ final class DouyinClientTests: XCTestCase {
         }
     }
 
-    // MARK: - App feed
-
-    /// `count=1` is a hint: the mirror may hand back recommendations too, so the
-    /// requested id has to be matched, not taken from index 0.
-    func testFeedPicksRequestedAwemeWhenItIsNotFirst() throws {
-        let content = try DouyinClient.content(
-            fromFeed: Self.feedJSON,
-            awemeId: "7440000000000000012"
-        )
-
-        assertVideo(
-            content,
-            url: "https://v3.douyinvod.com/wanted.mp4",
-            cover: "https://p3.douyinpic.com/feed-cover.jpg",
-            width: 1080,
-            height: 1920
-        )
-    }
-
-    func testFeedWithoutRequestedAwemeIsNotFound() {
-        assertFailure(.notFound) {
-            try DouyinClient.content(fromFeed: Self.feedJSON, awemeId: "7440000000000000099")
-        }
-    }
-
-    /// A 图文 entry has no `video` block and must still resolve: requiring video
-    /// here is what made every gallery page fail.
-    func testFeedImagePostResolvesToSlides() throws {
-        let content = try DouyinClient.content(
-            fromFeed: Self.feedJSON,
-            awemeId: "7440000000000000013"
-        )
-        guard case .images(let slides, let music) = content else {
-            return XCTFail("expected an image post, got \(content)")
-        }
-        XCTAssertEqual(slides.count, 1)
-        XCTAssertEqual(slides.first?.imageUrl.absoluteString, "https://p3.douyinpic.com/feed-slide.jpg")
-        XCTAssertNil(slides.first?.motionUrl)
-        XCTAssertNil(slides.first?.aspectRatio)
-        XCTAssertNil(music)
-    }
-
-    /// 图文 first, its synthetic `video` block second — the order the post's own
-    /// player uses.
-    func testImagePostWinsOverItsSyntheticVideo() throws {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1",
-          "video":{"width":720,"height":1280,"play_addr":{"url_list":["https://v3.douyinvod.com/slideshow.mp4"]}},
-          "images":[
-            {"url_list":["https://p3.douyinpic.com/a.jpg"],"width":1080,"height":1440},
-            {"url_list":["https://p3.douyinpic.com/b.jpg"],"width":1080,"height":1080}
-          ]}]}
-        """.utf8)
-        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
-        guard case .images(let slides, _) = content else {
-            return XCTFail("expected an image post, got \(content)")
-        }
-        XCTAssertEqual(slides.map(\.imageUrl.absoluteString), [
-            "https://p3.douyinpic.com/a.jpg",
-            "https://p3.douyinpic.com/b.jpg"
-        ])
-        XCTAssertEqual(slides[0].aspectRatio ?? -1, 0.75, accuracy: 0.0001)
-        XCTAssertEqual(slides[1].aspectRatio ?? -1, 1.0, accuracy: 0.0001)
-    }
-
-    /// Live Photo: the slide carries its motion clip, and the post's music comes
-    /// along for the gallery's BGM.
-    func testLivePhotoSlideCarriesMotionAndMusic() throws {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1",
-          "images":[{"url_list":["https://p3.douyinpic.com/live.jpg"],"width":1080,"height":1920,
-                     "video":{"play_addr":{"url_list":["https://v3.douyinvod.com/live.mp4"]}}}],
-          "music":{"play_url":{"url_list":["https://sf.douyinmusic.com/bgm.mp3"]}}}]}
-        """.utf8)
-        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
-        guard case .images(let slides, let music) = content else {
-            return XCTFail("expected an image post, got \(content)")
-        }
-        XCTAssertEqual(slides.first?.motionUrl?.absoluteString, "https://v3.douyinvod.com/live.mp4")
-        XCTAssertTrue(slides.first?.motionUrl != nil)
-        XCTAssertEqual(music?.absoluteString, "https://sf.douyinmusic.com/bgm.mp3")
-    }
-
-    /// An image post whose only slide has no usable URL is not renderable; it must
-    /// fail loudly instead of showing a blank poster.
-    func testImagePostWithoutUsableSlideIsNotFound() {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1","images":[{"url_list":[]}]}]}
-        """.utf8)
-        assertFailure(.notFound) {
-            try DouyinClient.content(fromFeed: body, awemeId: "1")
-        }
-    }
-
-    // MARK: - Rendition choice
-    //
-    // Production payloads are H.265-only: 39/39 sampled posts carried no H.264
-    // entry in `bit_rate`, only the separate `play_addr_h264`. Sorting H.265 last
-    // therefore still returned HEVC, which is what these three cases pin down.
-
-    func testH265OnlyRenditionsFallBackToH264Address() throws {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{
-          "width":1080,"height":1920,
-          "bit_rate":[{"gear_name":"adapt_540_1","bit_rate":1087191,"is_h265":1,
-                       "play_addr":{"url_list":["https://v26-colds.douyinvod.com/hevc.mp4"]}}],
-          "play_addr_h264":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=h264"]},
-          "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}]}
-        """.utf8)
-        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
-        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
-        XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=h264")
-        XCTAssertFalse(url.absoluteString.contains("hevc.mp4"))
-    }
-
-    func testH265OnlyWithoutH264AddressFallsBackToPlayAddr() throws {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{
-          "bit_rate":[{"bit_rate":500000,"is_h265":1,
-                       "play_addr":{"url_list":["https://v26-colds.douyinvod.com/hevc.mp4"]}}],
-          "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}]}
-        """.utf8)
-        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
-        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
-        XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=default")
-    }
-
-    func testHighestBitrateH264BeatsHigherBitrateH265() throws {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{
-          "bit_rate":[
-            {"bit_rate":2800000,"is_h265":1,"play_addr":{"url_list":["https://v3.douyinvod.com/hevc-2k.mp4"]}},
-            {"bit_rate":1800000,"is_h265":0,"play_addr":{"url_list":["https://v3.douyinvod.com/h264-1080.mp4"]}},
-            {"bit_rate":900000,"is_h265":0,"play_addr":{"url_list":["https://v3.douyinvod.com/h264-720.mp4"]}}
-          ],
-          "play_addr":{"url_list":["https://v3.douyinvod.com/play-fallback.mp4"]}}}]}
-        """.utf8)
-        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
-        guard case .video(let url, _, _, _) = content else { return XCTFail("expected video") }
-        XCTAssertEqual(url.absoluteString, "https://v3.douyinvod.com/h264-1080.mp4")
-    }
-
     // MARK: - Expiry
 
     func testExpiryComesFromSignedURL() throws {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{"width":1080,"height":1920,
-          "play_addr":{"url_list":["https://v3.douyinvod.com/h264-1080.mp4?x-expires=1767225600"]}}}]}
-        """.utf8)
-        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
+        let content = try DouyinClient.content(fromDetail: Self.videoDetail)
         let expiresAt = try XCTUnwrap(content.expiresAt)
 
         XCTAssertEqual(expiresAt.timeIntervalSince1970, 1_767_225_600, accuracy: 0.5)
     }
 
     func testExpiryIsNilWithoutXExpires() throws {
-        let body = Data("""
-        {"status_code":0,"aweme_list":[{"aweme_id":"1","video":{"width":1080,"height":1920,
-          "play_addr":{"url_list":["https://v3.douyinvod.com/plain.mp4"]}}}]}
-        """.utf8)
-        let content = try DouyinClient.content(fromFeed: body, awemeId: "1")
+        let content = try DouyinClient.content(fromDetail: Self.plainVideoDetail)
 
         XCTAssertNil(content.expiresAt)
     }
 
     // MARK: - Request shape
     //
-    // These assertions are the ones that keep the endpoints answering: the
-    // feed's app-identity parameter set and the detail's slim parameter set +
-    // UA/Origin/Referer trio are the whole trick.
+    // The app side of the wire is deliberately trivial: a LAN GET on the
+    // assets base with no query and no douyin-facing headers. The upstream
+    // shape lives in nec's Caddyfile, and the assertions below keep the app
+    // from ever re-growing it.
 
-    func testDetailRequestIsTheSlimAnonymousForm() throws {
+    func testDetailRequestTargetsTheFrontedRoute() throws {
         let request = try DouyinClient.detailRequest(awemeId: "7440000000000000001")
         let url = try XCTUnwrap(request.url)
 
-        XCTAssertEqual(url.scheme, "https")
-        XCTAssertEqual(url.host, "www.douyin.com")
-        // `URL.path` drops the trailing slash; the request itself keeps it.
-        XCTAssertEqual(url.path, "/aweme/v1/web/aweme/detail")
-        XCTAssertTrue(url.absoluteString.contains("/aweme/v1/web/aweme/detail/?"))
+        let base = try XCTUnwrap(URLComponents(string: AppSettings.assetsBaseUrl))
+        XCTAssertEqual(url.scheme, base.scheme)
+        XCTAssertEqual(url.host, base.host)
+        XCTAssertEqual(url.port, base.port)
 
-        let query = try XCTUnwrap(
-            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-        )
-        XCTAssertEqual(query.map(\.name).sorted(), ["aid", "aweme_id"])
-        XCTAssertEqual(query.first { $0.name == "aweme_id" }?.value, "7440000000000000001")
-        XCTAssertEqual(query.first { $0.name == "aid" }?.value, "6383")
-
-        // Nothing from the browser client's device set: these trip the Argus gate.
-        for forbidden in ["device_platform", "version_code", "screen_width",
-                          "screen_height", "pc_client_type", "browser_version"] {
-            XCTAssertFalse(url.absoluteString.contains(forbidden), "must not send \(forbidden)")
-        }
+        XCTAssertEqual(url.path, "/detail/7440000000000000001")
+        // Caddy builds the upstream query; the app must not send one of its own.
+        XCTAssertNil(url.query)
 
         XCTAssertEqual(request.httpMethod, "GET")
-        XCTAssertEqual(
-            request.value(forHTTPHeaderField: "user-agent"),
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-                + "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
-        )
-        XCTAssertEqual(request.value(forHTTPHeaderField: "origin"), "https://open.douyin.com")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "referer"), "https://open.douyin.com")
         XCTAssertEqual(request.value(forHTTPHeaderField: "accept"), "application/json")
+
+        // None of the douyin-facing identity may ride along from the app.
+        XCTAssertNil(request.value(forHTTPHeaderField: "origin"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "referer"))
         XCTAssertNil(request.value(forHTTPHeaderField: "cookie"))
-    }
-
-    func testFeedRequestSpeaksTheAndroidAppIdentity() throws {
-        XCTAssertEqual(DouyinClient.feedHosts, ["aweme.snssdk.com", "api5-normal-c-lf.amemv.com"])
-
-        for host in DouyinClient.feedHosts {
-            let request = try DouyinClient.feedRequest(awemeId: "7440000000000000012", host: host)
-            let url = try XCTUnwrap(request.url)
-
-            XCTAssertEqual(url.host, host)
-            XCTAssertEqual(url.path, "/aweme/v1/feed")
-            XCTAssertTrue(url.absoluteString.contains("/aweme/v1/feed/?"))
-
-            let query = try XCTUnwrap(
-                URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            )
-            XCTAssertEqual(
-                Set(query.map(\.name)),
-                ["aweme_id", "count", "aid", "version_code", "device_platform", "os"]
-            )
-            XCTAssertEqual(query.first { $0.name == "aweme_id" }?.value, "7440000000000000012")
-            XCTAssertEqual(query.first { $0.name == "count" }?.value, "1")
-            XCTAssertEqual(query.first { $0.name == "aid" }?.value, "1128")
-            XCTAssertEqual(query.first { $0.name == "device_platform" }?.value, "android")
-            XCTAssertEqual(query.first { $0.name == "os" }?.value, "android")
-
-            XCTAssertEqual(
-                request.value(forHTTPHeaderField: "user-agent"),
-                "com.ss.android.ugc.aweme/300201 (Linux; U; Android 13; zh_CN; "
-                    + "Pixel 7; Build/TQ3A.230805.001)"
-            )
-            XCTAssertNil(request.value(forHTTPHeaderField: "cookie"))
-        }
+        XCTAssertNil(request.value(forHTTPHeaderField: "user-agent"))
     }
 
     /// An id that cannot even be addressed is not worth a round trip.
     func testImplausibleIDIsRejectedWithoutARequest() {
         for bad in ["744/../1", ""] {
-            XCTAssertThrowsError(try DouyinClient.feedRequest(awemeId: bad, host: "aweme.snssdk.com")) { error in
-                XCTAssertEqual(error as? DouyinClient.Failure, .notFound)
-            }
             XCTAssertThrowsError(try DouyinClient.detailRequest(awemeId: bad)) { error in
                 XCTAssertEqual(error as? DouyinClient.Failure, .notFound)
             }
@@ -583,35 +430,5 @@ final class DouyinClientTests: XCTestCase {
     /// A well-formed envelope with nothing in it.
     private static let emptyDetail = Data("""
     { "status_code": 0, "aweme_detail": null }
-    """.utf8)
-
-    /// The requested aweme is the second entry; the third is image-only.
-    private static let feedJSON = Data("""
-    {
-      "status_code": 0,
-      "aweme_list": [
-        {
-          "aweme_id": "7440000000000000011",
-          "video": {
-            "width": 720,
-            "height": 1280,
-            "play_addr": { "url_list": ["https://v3.douyinvod.com/someone-else.mp4"] }
-          }
-        },
-        {
-          "aweme_id": "7440000000000000012",
-          "video": {
-            "width": 1080,
-            "height": 1920,
-            "cover": { "url_list": ["https://p3.douyinpic.com/feed-cover.jpg"] },
-            "play_addr": { "url_list": ["https://v3.douyinvod.com/wanted.mp4"] }
-          }
-        },
-        {
-          "aweme_id": "7440000000000000013",
-          "images": [{ "url_list": ["https://p3.douyinpic.com/feed-slide.jpg"] }]
-        }
-      ]
-    }
     """.utf8)
 }
