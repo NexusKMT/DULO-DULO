@@ -13,14 +13,11 @@ draws that item:
 | Surface | Type | Same mode required |
 |---|---|---|
 | Feed video | `AVPlayerLayer.videoGravity` | yes |
-| Cover image (pre-first-frame) | `UIImageView.contentMode` | yes, same layer geometry |
 | Image / 图文 gallery slides | `UIImageView.contentMode` | yes (per post; per slide when known) |
 | Live-photo / motion layer | `AVPlayerLayer.videoGravity` | yes |
 
-The cover must carry the item's mode **before** the first video frame is
-attached. Cross-fading only animates `alpha`; it never changes scale, content
-mode or clipping. A cover laid out with a different mode than its video is the
-main source of the visible scale jump on iPad.
+There is no cover/poster surface: loading renders as plain black, and the reveal
+is a 0.12s alpha fade over that black background.
 
 ## Decision
 
@@ -39,7 +36,6 @@ otherwise                 // 横、方内容：AVPlayerLayer 默认 .resizeAspec
 ```swift
 let mode = MediaContentMode.resolve(aspectRatio: ar)   // .fill when ar < 1
 playerLayer.videoGravity = mode.videoGravity            // .resizeAspectFill / .resizeAspect
-coverImageView.contentMode = mode.imageContentMode      // .scaleAspectFill / .scaleAspectFit
 hostView.clipsToBounds = mode.clipsContent             // clip only when filling
 ```
 
@@ -78,8 +74,8 @@ inside one post are common), so each slide is emitted as
 ```
 
 `ar` on a slide has the same meaning as the item-level field and drives that
-slide's `MediaContentMode` — the cover, the slide image and its Live Photo layer
-all take it from the slide, not from the post. A slide without `ar` (dimensions
+slide's `MediaContentMode` — the slide image and its Live Photo layer
+take it from the slide, not from the post. A slide without `ar` (dimensions
 missing upstream) inherits `.fit`.
 
 `data/catalog.jsonl`, one line per author:
@@ -111,12 +107,10 @@ The FastAPI app is gone; the manifest is built offline and served by Caddy.
 ## Client contract
 
 - One `MediaContentMode` per item (`ar < 1 → .fill`) is resolved once and applied
-  to every surface of that item: player layer gravity, cover `contentMode`,
-  gallery cell `contentMode`, live-photo gravity.
+  to every surface of that item: player layer gravity, gallery cell
+  `contentMode`, live-photo gravity.
 - Each host view sets `clipsToBounds = mode.clipsContent`, i.e. it clips exactly
   when the mode fills.
-- The cover carries the mode before the first frame is attached; the cross-fade
-  animates `alpha` only.
 - One `AVPlayer` instance per feed slot survives size changes (Split View,
   Stage Manager). Only the layer's `frame` and `videoGravity` update; never
   rebuild the player on layout change.
