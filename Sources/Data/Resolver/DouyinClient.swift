@@ -71,10 +71,6 @@ struct DouyinClient {
     /// 12 s: when the endpoint answers at all it answers in well under a second.
     static let requestTimeout: TimeInterval = 12
 
-    /// A current desktop Chrome. Douyin rejects older shared identities on the
-    /// detail endpoint, and the UA has to match the Origin/Referer pair below.
-        + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
-
     /// The app identity the mobile feed endpoint expects.
     static let appUserAgent = "com.ss.android.ugc.aweme/300201 (Linux; U; Android 13; "
         + "zh_CN; Pixel 7; Build/TQ3A.230805.001)"
