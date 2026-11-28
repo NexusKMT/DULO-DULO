@@ -29,6 +29,38 @@ struct MediaClient {
         self.session = URLSession(configuration: config)
     }
 
+    // MARK: - Sharded manifest
+
+    /// Fetches `manifest.index.json`. Deliberately not cached: 7 KB revalidated on
+    /// every launch is cheaper than reasoning about a stale table of contents.
+    func loadManifestIndex(baseUrl: String) async throws -> (index: ManifestIndex, bytes: Int) {
+        let base = try Self.serverBase(baseUrl)
+        let url = base.appendingPathComponent("manifest.index.json")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw MediaException("分片索引不可用: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        }
+        let index = try JSONDecoder().decode(ManifestIndex.self, from: data)
+        guard index.isUsable else { throw MediaException("分片索引版本不支持") }
+        return (index, data.count)
+    }
+
+    /// Fetches one shard and returns its items in manifest order.
+    func loadShard(_ shard: ShardRef, baseUrl: String) async throws -> [VideoItem] {
+        let base = try Self.serverBase(baseUrl)
+        let url = base.appendingPathComponent(shard.p)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw MediaException("分片读取失败: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        }
+        let shard = try JSONDecoder().decode(ManifestShard.self, from: data)
+        return shard.items.map { VideoItem(id: $0.id, title: $0.title, aspectRatio: $0.ar) }
+    }
+
     /// The manifest decoded, but with a `schema_version` this build cannot read.
     private enum DecodeFailure: Error {
         case unsupportedVersion(Int)

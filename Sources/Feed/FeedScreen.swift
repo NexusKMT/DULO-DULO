@@ -27,7 +27,13 @@ struct FeedScreen: View {
         }
         .task(id: viewModel.videos.isEmpty) {
             if store == nil && !viewModel.videos.isEmpty {
-                store = FeedStreamStore(videos: viewModel.videos)
+                let created = FeedStreamStore(videos: viewModel.videos)
+                store = created
+                // Shards land after the first page is already playing; hand them
+                // to the live queue instead of rebuilding the stream.
+                viewModel.onMoreVideos = { [weak created] items in
+                    created?.appendVideos(items)
+                }
             }
         }
         .onChange(of: scenePhase) { phase in

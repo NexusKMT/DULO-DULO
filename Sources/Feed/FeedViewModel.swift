@@ -27,6 +27,21 @@ final class FeedViewModel: ObservableObject {
     private var inFlight: [String: InFlight] = [:]
     private var nextRequestId = 0
 
+    /// Later shards arrive while the user is already swiping. They grow the queue
+    /// pool in place — restarting the stream to add items would jump the page.
+    /// Items that land before the pager exists are held and replayed on assignment.
+    var onMoreVideos: (([VideoItem]) -> Void)? {
+        didSet {
+            guard let onMoreVideos, !pendingShardItems.isEmpty else { return }
+            let pending = pendingShardItems
+            pendingShardItems = []
+            onMoreVideos(pending)
+        }
+    }
+    private var pendingShardItems: [VideoItem] = []
+    /// Shards already merged, so a retry cannot append the same 200 items twice.
+    private var mergedShardPaths: Set<String> = []
+
     init() {
         loadFeed()
     }
@@ -44,17 +59,61 @@ final class FeedViewModel: ObservableObject {
         Task {
             defer { isLoading = false }
             do {
-                let loaded = try await client.listVideos(baseUrl: AppSettings.assetsBaseUrl)
-                videos = loaded
-                if videos.isEmpty {
-                    self.error = "服务器目录中无可用视频"
-                }
-            } catch let mediaError as MediaException {
-                videos = []
-                self.error = mediaError.message
+                try await loadShardedFeed()
             } catch {
-                videos = []
-                self.error = "读取视频列表失败"
+                // Shards are an optimisation, not a requirement: the single
+                // manifest is still published and is still the fallback.
+                do {
+                    let loaded = try await client.listVideos(baseUrl: AppSettings.assetsBaseUrl)
+                    videos = loaded
+                    if videos.isEmpty {
+                        self.error = "服务器目录中无可用视频"
+                    }
+                } catch let mediaError as MediaException {
+                    videos = []
+                    self.error = mediaError.message
+                } catch {
+                    videos = []
+                    self.error = "读取视频列表失败"
+                }
+            }
+        }
+    }
+
+    /// Index + first shard are all the first screen needs; the remaining 141
+    /// shards stream in behind the user and grow the queue pool in place.
+    private func loadShardedFeed() async throws {
+        let baseUrl = AppSettings.assetsBaseUrl
+        let span = Signposts.beginManifestFetch()
+        let started = Date()
+        let (index, indexBytes) = try await client.loadManifestIndex(baseUrl: baseUrl)
+        Signposts.endManifestFetch(span)
+        TelemetryClient.shared.record(Telemetry.manifestFetch(
+            status: 200,
+            bytes: indexBytes,
+            durationMs: Date().timeIntervalSince(started) * 1000,
+            cacheState: .network
+        ))
+        let first = try await client.loadShard(index.shards[0], baseUrl: baseUrl)
+        guard !first.isEmpty else { throw MediaException("服务器目录中无可用视频") }
+        mergedShardPaths = [index.shards[0].p]
+        videos = first
+
+        let remaining = Array(index.shards.dropFirst())
+        Task { [weak self] in
+            for shard in remaining {
+                guard let self, !Task.isCancelled else { return }
+                guard let items = try? await self.client.loadShard(shard, baseUrl: baseUrl) else { continue }
+                await MainActor.run {
+                    guard !self.mergedShardPaths.contains(shard.p) else { return }
+                    self.mergedShardPaths.insert(shard.p)
+                    if let onMoreVideos = self.onMoreVideos {
+                        onMoreVideos(items)
+                    } else {
+                        // The pager is still being built; keep the shard for it.
+                        self.pendingShardItems.append(contentsOf: items)
+                    }
+                }
             }
         }
     }

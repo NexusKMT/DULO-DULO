@@ -45,6 +45,12 @@ final class FeedStreamStore: ObservableObject {
         }
     }
 
+    /// Grows the queue pool with a later manifest shard. Order inside the current
+    /// round is untouched, so the visible page never shifts.
+    func appendVideos(_ videos: [VideoItem]) {
+        queue.append(videos)
+    }
+
     /// Extends the stream in generous batches only when approaching the end of the pre-seeded buffer.
     func appendNextIfNeeded(near index: Int) {
         guard index >= items.count - 10 else { return }
