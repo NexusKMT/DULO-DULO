@@ -120,9 +120,12 @@ final class FeedViewModel: ObservableObject {
             // The app mints its own URLs now; there is no server to ask.
             do {
                 let content = try await DouyinClient.shared.content(for: id)
-                // A detail URL always carries `x-expires`; a payload without one
-                // is anomalous and not worth a guessed lease lifetime.
-                guard let expiresAt = content.expiresAt else { return .notFound }
+                // Two signed-URL families rotate on the detail wire: the
+                // `tos-cn-*` family declares its lifetime as `x-expires`, the
+                // `zjcdn` family signs into the path and declares nothing. With
+                // no explicit expiry, lease conservatively: a URL that dies
+                // mid-lease surfaces as an item failure and force-resolves.
+                let expiresAt = content.expiresAt ?? Date().addingTimeInterval(30 * 60)
                 let lease = Lease(Self.media(from: content, id: id), expiresAt: expiresAt)
                 return .ready(lease)
             } catch let failure as DouyinClient.Failure {
