@@ -22,24 +22,14 @@ struct DuloApp: App {
     @StateObject private var viewModel = FeedViewModel()
 
     init() {
-        // Drains anything the previous run could not deliver; harmless if the
-        // sink is unreachable.
-        TelemetryUploader.shared.start()
-        #if canImport(Foundation)
-        NSSetUncaughtExceptionHandler { exception in
-            let stack = exception.callStackSymbols.joined(separator: "\n")
-            let reason = exception.reason ?? "unknown reason"
-            let name = exception.name.rawValue
-            NSLog("[FATAL UNCAUGHT EXCEPTION] %@: %@\n%@", name, reason, stack)
-            TelemetryUploader.shared.submitSynchronously(UncaughtExceptionTelemetry(
-                name: name,
-                reason: reason,
-                callStack: stack
-            ))
-        }
-        #endif
-        // Must run before LocalMediaProxyServer touches MediaCacheStorage.
+        // Must run before LocalMediaProxyServer touches MediaCacheStorage — and
+        // before telemetry, whose `session.launch_seq` comes from it.
         ExperimentVariant.bootstrap()
+        // Drains what the previous run could not deliver; harmless when the sink
+        // is unreachable. Crash reporting is MetricKit's job, not a hand-written
+        // signal handler (`docs/TELEMETRY.md` §2).
+        TelemetryClient.shared.start()
+        TelemetryClient.shared.record(Telemetry.sessionStart(coldStart: ExperimentVariant.launchSeq <= 1))
         PlayerFactory.configureAudioSession()
         LocalMediaProxyServer.shared.start()
         PerformanceMonitor.shared.start()

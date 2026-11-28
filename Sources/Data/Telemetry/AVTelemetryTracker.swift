@@ -33,8 +33,13 @@ public final class AVTelemetryTracker: ObservableObject {
 
     private struct SessionState {
         let triggerTime: CFTimeInterval
+        let trigger: Telemetry.FirstFrameTrigger
         let cacheTier: String
         let isCacheHit: Bool
+        /// Set by `AVPlayerItemPlaybackStalled`, cleared by the next access-log
+        /// entry: that pair is the only honest end-to-end stall interval the app
+        /// can measure.
+        var stallStartedAt: CFTimeInterval?
         var telemetry: VideoPlaybackTelemetry
     }
 
@@ -79,7 +84,7 @@ public final class AVTelemetryTracker: ObservableObject {
     /// A real page change starts a new TTFF measurement.
     public func recordSwipeTrigger(for videoId: String, cacheTier: String, isCacheHit: Bool) {
         lock.lock()
-        beginSessionLocked(for: videoId, cacheTier: cacheTier, isCacheHit: isCacheHit)
+        beginSessionLocked(for: videoId, trigger: .swipe, cacheTier: cacheTier, isCacheHit: isCacheHit)
         lock.unlock()
     }
 
@@ -89,7 +94,7 @@ public final class AVTelemetryTracker: ObservableObject {
     public func recordPageSettled(for videoId: String, cacheTier: String, isCacheHit: Bool) {
         lock.lock()
         if trackingSessions[videoId] == nil {
-            beginSessionLocked(for: videoId, cacheTier: cacheTier, isCacheHit: isCacheHit)
+            beginSessionLocked(for: videoId, trigger: .settle, cacheTier: cacheTier, isCacheHit: isCacheHit)
         }
         lock.unlock()
     }
@@ -101,7 +106,12 @@ public final class AVTelemetryTracker: ObservableObject {
         return trackingSessions[videoId]?.triggerTime
     }
 
-    private func beginSessionLocked(for videoId: String, cacheTier: String, isCacheHit: Bool) {
+    private func beginSessionLocked(
+        for videoId: String,
+        trigger: Telemetry.FirstFrameTrigger,
+        cacheTier: String,
+        isCacheHit: Bool
+    ) {
         let initial = VideoPlaybackTelemetry(
             videoId: videoId,
             ttffMs: 0.0,
@@ -110,6 +120,7 @@ public final class AVTelemetryTracker: ObservableObject {
         )
         trackingSessions[videoId] = SessionState(
             triggerTime: CACurrentMediaTime(),
+            trigger: trigger,
             cacheTier: cacheTier,
             isCacheHit: isCacheHit,
             telemetry: initial
@@ -156,14 +167,13 @@ public final class AVTelemetryTracker: ObservableObject {
             self.latestTelemetry = updatedTelemetry
         }
 
-        // `ttffMs` currently measures trigger -> frame: the resolve-start half is
-        // owned by the resolver wiring and will be threaded through here next.
-        TelemetryUploader.shared.submit(FirstFrameTelemetry(
-            videoID: videoId,
-            ttffMs: elapsedMs,
-            triggerToFrameMs: elapsedMs,
+        // Trigger -> frame 0 on screen. No video id: §4 keeps content out of the
+        // attributes and correlates through `session.id` instead.
+        TelemetryClient.shared.record(Telemetry.firstFrame(
+            durationMs: elapsedMs,
             cacheTier: updatedTelemetry.cacheTier,
-            cacheHit: updatedTelemetry.isCacheHit
+            cacheHit: updatedTelemetry.isCacheHit,
+            trigger: session.trigger
         ))
     }
 
@@ -183,9 +193,21 @@ public final class AVTelemetryTracker: ObservableObject {
         session.telemetry.numberOfStalls = lastEvent.numberOfStalls
         session.telemetry.observedBitrateKbps = lastEvent.observedBitrate / 1000.0
         session.telemetry.indicatedBitrateKbps = lastEvent.indicatedBitrate / 1000.0
+        // An access-log entry during playback means audio is flowing again, so a
+        // pending stall has ended. `nil` when the stall never resumed: that is a
+        // failure story, not a stall story.
+        var stalledMs: Double?
+        if let startedAt = session.stallStartedAt {
+            stalledMs = max(0, (CACurrentMediaTime() - startedAt) * 1000)
+            session.stallStartedAt = nil
+        }
         trackingSessions[videoId] = session
         let snapshot = session.telemetry
         lock.unlock()
+
+        if let stalledMs {
+            TelemetryClient.shared.record(Telemetry.stall(durationMs: stalledMs))
+        }
 
         Task { @MainActor in
             self.latestTelemetry = snapshot
@@ -222,6 +244,9 @@ public final class AVTelemetryTracker: ObservableObject {
             return
         }
         session.telemetry.numberOfStalls += 1
+        if session.stallStartedAt == nil {
+            session.stallStartedAt = CACurrentMediaTime()
+        }
         trackingSessions[videoId] = session
         let snapshot = session.telemetry
         lock.unlock()

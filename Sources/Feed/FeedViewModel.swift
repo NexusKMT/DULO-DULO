@@ -76,21 +76,56 @@ final class FeedViewModel: ObservableObject {
         }
         let requestId = nextRequestId
         nextRequestId += 1
+        let span = Signposts.beginResolve()
         let task = Task<MediaResolution, Never> {
+            defer { Signposts.endResolve(span) }
             // The app mints its own URLs now; there is no server to ask.
             do {
                 let content = try await DouyinClient.shared.content(for: id)
+                // Cache hits never get here, so `duration.ms` is always a real
+                // network resolve — counting hits as latency is how dashboards lie.
+                TelemetryClient.shared.record(Telemetry.resolve(
+                    durationMs: span.elapsedMs,
+                    renditions: Self.renditionCount(of: content)
+                ))
                 return .ready(Lease(Self.media(from: content, id: id), expiresAt: Self.expiry(of: content)))
             } catch let failure as DouyinClient.Failure {
+                let resolution: MediaResolution
+                let mapped: (Telemetry.ResolveFailure, Int?)
                 switch failure {
-                case .notFound: return .notFound
-                case .network: return .networkFailure
-                case .http(let statusCode): return .httpFailure(statusCode: statusCode)
-                case .malformed: return .invalidResponse
+                case .notFound:
+                    resolution = .notFound
+                    mapped = (.notFound, nil)
+                case .network:
+                    resolution = .networkFailure
+                    mapped = (.network, nil)
+                case .http(let statusCode):
+                    resolution = .httpFailure(statusCode: statusCode)
+                    mapped = (.http, statusCode)
+                case .malformed:
+                    resolution = .invalidResponse
+                    mapped = (.invalidResponse, nil)
                 }
+                TelemetryClient.shared.record(Telemetry.resolve(
+                    durationMs: span.elapsedMs,
+                    renditions: 0,
+                    status: mapped.1,
+                    failure: mapped.0
+                ))
+                return resolution
             } catch is CancellationError {
+                TelemetryClient.shared.record(Telemetry.resolve(
+                    durationMs: span.elapsedMs,
+                    renditions: 0,
+                    failure: .cancelled
+                ))
                 return .cancelled
             } catch {
+                TelemetryClient.shared.record(Telemetry.resolve(
+                    durationMs: span.elapsedMs,
+                    renditions: 0,
+                    failure: .internalFailure
+                ))
                 return .internalFailure
             }
         }
@@ -128,6 +163,17 @@ final class FeedViewModel: ObservableObject {
                     )
                 }
             )
+        }
+    }
+
+    /// How many playable surfaces the resolve produced: one video, or one per
+    /// slide. A number, not a list — the ids stay out of telemetry (§4).
+    private static func renditionCount(of content: MediaContent) -> Int {
+        switch content {
+        case .video:
+            return 1
+        case .images(let slides, _):
+            return max(1, slides.count)
         }
     }
 

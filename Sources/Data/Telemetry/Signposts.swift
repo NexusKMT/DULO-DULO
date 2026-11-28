@@ -8,167 +8,119 @@ import os
 import QuartzCore
 #endif
 
-// Instruments, without a network.
-// ------------------------------
-// The typed events in `TelemetryEvent.swift` explain *what* happened to the
-// sink; these signposts explain *where the time went* while the phone is in
-// your hand, on the device, with no server and no upload. Both share the same
-// three phases so a profile and a JSONL line can be read side by side:
-//
-//   manifest  — `GET /manifest.json` (cold start, or a conditional refetch)
-//   resolver  — turning an id into a playable URL (`slim` in-app, `app` legacy)
-//   player    — first frame, stalls, CDN rejections
-//
-// Everything here is `OSSignposter`, which is inert until someone is recording
-// with Instruments: no allocation on the hot path when tracing is off.
-//
-// Categories are fixed strings rather than an enum because `OSSignposter`'s
-// `category` is a plain `String` and Instruments groups by it.
-//
-// Deliberate omission: span *messages* (status/bytes/durations). `OSSignposter`
-// supports attaching a message to `beginInterval`/`emitEvent`, but this file was
-// written without a compiler in the loop, so it sticks to the two overloads that
-// are unambiguous (`beginInterval(_:id:)`, `endInterval(_:_:)`, `emitEvent(_:id:)`).
-// The numeric details already travel in the typed events. If you want them in
-// Instruments too, add the message argument in the three private helpers at the
-// bottom of this file — nothing outside this file changes.
+/// Instruments intervals for the three phases of a playback.
+///
+/// `docs/TELEMETRY.md` §2: the interval is what Instruments draws and the record
+/// is what the sink keeps — both come from the same measurement, so a profile and
+/// a JSON line can be read side by side. `OSSignposter` is inert until a trace is
+/// recording, so the hot path pays nothing in production.
+///
+/// The API exists on every platform; without the `os` module (the Linux build
+/// loop) the spans degrade to plain timers.
+enum Signposts {
+    static let subsystem = "dev.dulo.player"
 
-#if canImport(os)
+    enum Phase {
+        case manifest
+        case resolve
+        case firstFrame
+        case stall
 
-/// Instruments spans for the three phases of a playback.
-public enum Signposts {
-    /// Subsystem for every category. Matches the app bundle's reverse-DNS root.
-    public static let subsystem = "dev.dulo.player"
+        #if canImport(os)
+        var name: StaticString {
+            switch self {
+            case .manifest: return "manifest_fetch"
+            case .resolve: return "resolve"
+            case .firstFrame: return "first_frame"
+            case .stall: return "stall"
+            }
+        }
 
-    public static let manifestCategory = "manifest"
-    public static let resolverCategory = "resolver"
-    public static let playerCategory = "player"
+        var poster: OSSignposter {
+            switch self {
+            case .manifest: return Signposts.manifestPoster
+            case .resolve: return Signposts.resolverPoster
+            case .firstFrame, .stall: return Signposts.playerPoster
+            }
+        }
+        #endif
+    }
 
-    private static let manifestPoster = OSSignposter(subsystem: subsystem, category: manifestCategory)
-    private static let resolverPoster = OSSignposter(subsystem: subsystem, category: resolverCategory)
-    private static let playerPoster = OSSignposter(subsystem: subsystem, category: playerCategory)
-
-    /// A running interval. Ending it returns the wall time it covered, so call
-    /// sites can feed the same number into the typed event instead of measuring
-    /// twice (and diverging).
-    public struct Span {
-        let poster: OSSignposter
-        let name: StaticString
-        let state: OSSignpostIntervalState
+    /// A running interval. Ending it returns the wall time it covered, so the
+    /// record and the signpost can never disagree.
+    struct Span {
+        let phase: Phase
         let startedAt: Double
+        #if canImport(os)
+        let state: OSSignpostIntervalState
+        #endif
 
-        /// Milliseconds since the span began.
-        public var elapsedMs: Double {
-            (Signposts.now() - startedAt) * 1000.0
+        var elapsedMs: Double {
+            max(0, (Signposts.now() - startedAt) * 1000)
         }
     }
 
-    // MARK: Manifest
+    #if canImport(os)
+    private static let manifestPoster = OSSignposter(subsystem: subsystem, category: "manifest")
+    private static let resolverPoster = OSSignposter(subsystem: subsystem, category: "resolver")
+    private static let playerPoster = OSSignposter(subsystem: subsystem, category: "player")
+    #endif
 
-    /// `GET /manifest.json`, including a conditional refetch.
-    public static func beginManifestFetch() -> Span {
-        begin(manifestPoster, "manifest_fetch")
-    }
+    // MARK: Phases
 
-    /// Returns the span's duration in milliseconds.
-    @discardableResult
-    public static func endManifestFetch(_ span: Span) -> Double {
-        end(span)
-    }
+    static func beginManifestFetch() -> Span { begin(.manifest) }
+    static func endManifestFetch(_ span: Span) { end(span) }
 
-    // MARK: Resolver
+    static func beginResolve() -> Span { begin(.resolve) }
+    static func endResolve(_ span: Span) { end(span) }
 
-    public static func beginResolve() -> Span {
-        begin(resolverPoster, "resolve")
-    }
+    static func beginFirstFrame() -> Span { begin(.firstFrame) }
+    static func endFirstFrame(_ span: Span) { end(span) }
 
-    @discardableResult
-    public static func endResolve(_ span: Span) -> Double {
-        end(span)
-    }
-
-    /// Time spent waiting on the network only (excludes the local lease cache).
-    public static func beginResolverNetwork() -> Span {
-        begin(resolverPoster, "resolve_network")
-    }
-
-    @discardableResult
-    public static func endResolverNetwork(_ span: Span) -> Double {
-        end(span)
-    }
-
-    // MARK: Player
-
-    /// Frame 0 on screen. Start it when the resolve starts, not when the swipe
-    /// ends: that is the interval `ttff_ms` reports.
-    public static func beginFirstFrame() -> Span {
-        begin(playerPoster, "first_frame")
-    }
-
-    @discardableResult
-    public static func endFirstFrame(_ span: Span) -> Double {
-        end(span)
-    }
-
-    /// Start when `AVPlayerItemPlaybackStalled` arrives, end when playback
-    /// resumes. The stall *duration* is exactly the interval Instruments draws.
-    public static func beginStall() -> Span {
-        begin(playerPoster, "stall")
-    }
-
-    @discardableResult
-    public static func endStall(_ span: Span) -> Double {
-        end(span)
-    }
+    static func beginStall() -> Span { begin(.stall) }
+    static func endStall(_ span: Span) { end(span) }
 
     // MARK: Points in time
 
-    /// Discrete markers. Names must be static strings, so the interesting cases
-    /// are enumerated instead of formatted.
-    public enum Event {
+    enum Event {
         /// `304` from the static origin: the cached manifest was reused.
         case manifestNotModified
-        /// The CDN refused a minted URL.
-        case cdn403
-        /// The rejected URL was replaced and playback recovered.
-        case cdn403Recovered
-        /// `POST /dislike/{id}` was issued.
-        case dislike
-        /// The dislike was accepted by the sink.
-        case dislikeAccepted
     }
 
-    public static func emit(_ event: Event) {
+    static func emit(_ event: Event) {
+        #if canImport(os)
         switch event {
         case .manifestNotModified:
-            manifestPoster.emitEvent("manifest_not_modified", id: manifestPoster.makeSignpostID())
-        case .cdn403:
-            playerPoster.emitEvent("cdn_403", id: playerPoster.makeSignpostID())
-        case .cdn403Recovered:
-            playerPoster.emitEvent("cdn_403_recovered", id: playerPoster.makeSignpostID())
-        case .dislike:
-            playerPoster.emitEvent("dislike", id: playerPoster.makeSignpostID())
-        case .dislikeAccepted:
-            playerPoster.emitEvent("dislike_accepted", id: playerPoster.makeSignpostID())
+            manifestPoster.emitEvent(
+                "manifest_not_modified",
+                id: manifestPoster.makeSignpostID()
+            )
         }
+        #endif
     }
 
     // MARK: Plumbing
 
-    private static func begin(_ poster: OSSignposter, _ name: StaticString) -> Span {
-        let signpostID = poster.makeSignpostID()
-        let state = poster.beginInterval(name, id: signpostID)
-        return Span(poster: poster, name: name, state: state, startedAt: now())
+    private static func begin(_ phase: Phase) -> Span {
+        #if canImport(os)
+        let poster = phase.poster
+        return Span(
+            phase: phase,
+            startedAt: now(),
+            state: poster.beginInterval(phase.name, id: poster.makeSignpostID())
+        )
+        #else
+        return Span(phase: phase, startedAt: now())
+        #endif
     }
 
-    @discardableResult
-    private static func end(_ span: Span) -> Double {
-        _ = span.poster.endInterval(span.name, span.state)
-        return span.elapsedMs
+    private static func end(_ span: Span) {
+        #if canImport(os)
+        _ = span.phase.poster.endInterval(span.phase.name, span.state)
+        #endif
     }
 
-    /// Monotonic clock. `CACurrentMediaTime` is what `AVTelemetryTracker` already
-    /// uses for TTFF, so the two numbers are comparable.
+    /// Monotonic clock, the same one `AVTelemetryTracker` measures TTFF with.
     static func now() -> Double {
         #if canImport(QuartzCore)
         return CACurrentMediaTime()
@@ -177,5 +129,3 @@ public enum Signposts {
         #endif
     }
 }
-
-#endif

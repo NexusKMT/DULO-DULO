@@ -136,39 +136,18 @@ public final class PerformanceMonitor: ObservableObject {
     }
     #endif
 
-    private var lastTelemetryReportTime: CFTimeInterval = 0.0
-
+    /// Live memory/CPU for the HUD. Nothing here is uploaded: hitch time, launch
+    /// time and energy already arrive in MetricKit's daily payload, and a 60s
+    /// heartbeat from a 2MB-capped local WAL was only eviction pressure
+    /// (`docs/TELEMETRY.md` §2).
     private func pollMachMetrics() {
-        let footprintBytes = PerformanceMonitor.getPhysFootprintBytes() ?? 0
-        let footprintMB = Double(footprintBytes) / (1024.0 * 1024.0)
+        let footprintMB = Double(PerformanceMonitor.getPhysFootprintBytes() ?? 0) / (1024.0 * 1024.0)
         let cpuUsage = PerformanceMonitor.getProcessCpuUsagePercent()
-
-        Task { @MainActor [weak self, footprintMB, cpuUsage] in
-            guard let self = self else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             self.currentSnapshot.memoryFootprintMB = footprintMB
             self.currentSnapshot.cpuUsagePercent = cpuUsage
         }
-
-        #if canImport(QuartzCore)
-        let now = CACurrentMediaTime()
-        if now - lastTelemetryReportTime >= 60.0 {
-            lastTelemetryReportTime = now
-            Task { @MainActor [weak self, footprintMB, cpuUsage] in
-                guard let self = self else { return }
-                let snap = self.currentSnapshot
-                let decoders = AVTelemetryTracker.shared.activeDecoderCount
-                TelemetryUploader.shared.submit(PerfSnapshotTelemetry(
-                    fps: snap.fps,
-                    hitchRatioMsPerSec: snap.hitchRatioMsPerSec,
-                    droppedFrames: snap.droppedFramesCount,
-                    memoryMB: footprintMB,
-                    cpuPercent: cpuUsage,
-                    thermalState: snap.thermalState.rawValue,
-                    activeDecoders: decoders
-                ))
-            }
-        }
-        #endif
     }
 
     // MARK: - Mach Kernel APIs
