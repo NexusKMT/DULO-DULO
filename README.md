@@ -8,7 +8,7 @@ SwiftUI 全量重写的 Dulo iOS 客户端（Android 版：`dev.dulo.player`）�
 - `Sources/Feed` — 流存储、乱序队列、`UICollectionView` 垂直分页；每页使用 player pool 的 AVPlayer，预加载邻居页。播放 item 失败时带 `force` 重新走 App 内解析器，并用新 URL 重建 item。
 - `Sources/Player` — 播放 URL 统一经过本地 HTTP 代理；UA/Referer 由代理注入上游 CDN，不依赖 AVURLAsset 的非公开 header 选项。
 - 音频焦点是单一 owner 状态机；系统中断或耳机拔出后保持暂停，滑动翻页、真正回到前台、插回耳机或显式播放才会恢复，同一页不会自动外放。
-- 静态源内化在代码里（`AppSettings.assetsBaseUrl` = `http://192.168.2.3:8082`）：`/manifest.json`、`POST /dislike/{id}`、`POST /api/telemetry` 同一个基址。前者是静态文件；后两者没有后端进程，Caddy 用 `log_append` 把请求体/路径直接写进访问日志，所以接收端就是日志本身。无设置界面；没有隐藏退出手势。
+- 静态源内化在代码里（`AppSettings.assetsBaseUrl` = `http://192.168.2.3:8082`）：`/manifest.json`、`POST /dislike/{id}`、`POST /api/telemetry` 同一个基址。前者是静态文件；后两者没有后端进程，Caddy 用 `log_append` 把请求体/路径直接写进访问日志，所以接收端就是日志本身。无设置界面；HUD 的“诊断”面板是唯一可写入口（同意开关、立即上报、清空队列），没有隐藏退出手势。
 - 遥测按 `docs/TELEMETRY.md` 实现：OTel Event 形状的 LogRecord、静态 `eventName`、帧级 CRC 的本地 WAL、只在 2xx 后删除；崩溃与系统指标交给 MetricKit。
 
 ## 构建（GitHub Actions）

@@ -102,7 +102,8 @@
 | 崩溃路径 | 已删除，交给 MetricKit |
 
 旧实现（9 类 payload + 自定义扁平 snake_case + 自写崩溃落盘 + 60s 性能心跳）已整体替换：
-`Sources/Data/Telemetry` 2,492 → 2,047 行，其中事件模型 / WAL / 客户端从 1,793 → 1,387 行。
+`Sources/Data/Telemetry` 2,492 → 2,047 行，其中事件模型 / WAL / 客户端从 1,793 → 1,387 行；
+新增的 HUD 与诊断面板（`Sources/Feed/TelemetryHUD.swift`、`TelemetryPanel.swift`）另计 533 行。
 
 ## 参考
 
