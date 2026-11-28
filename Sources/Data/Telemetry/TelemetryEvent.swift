@@ -110,7 +110,7 @@ struct TelemetryScope: Equatable {
 
     /// Bump only when a field is added (ADDITION) or an existing field changes
     /// meaning (MODEL/REVISION); consumers ignore what they do not know.
-    static let current = TelemetryScope(name: "dulo.telemetry", version: "1-0-1")
+    static let current = TelemetryScope(name: "dulo.telemetry", version: "1-0-2")
 }
 
 /// Per-launch correlation. `id` groups one run; `launch_seq` tells a first

@@ -44,7 +44,7 @@ final class TelemetryEventTests: XCTestCase {
 
         let scope = try XCTUnwrap(json["scope"] as? [String: Any])
         XCTAssertEqual(scope["name"] as? String, "dulo.telemetry")
-        XCTAssertEqual(scope["version"] as? String, "1-0-1")
+        XCTAssertEqual(scope["version"] as? String, "1-0-2")
 
         let session = try XCTUnwrap(json["session"] as? [String: Any])
         XCTAssertNotNil(session["id"] as? String)

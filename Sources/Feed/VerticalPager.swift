@@ -1830,6 +1830,11 @@ struct VerticalPager: UIViewControllerRepresentable {
         func preloadAhead(from index: Int) {
             preloadPage(at: index + 1)
             preloadPage(at: index + 2)
+            // Depth 3: the measured swipe cadence is 2-3s while one page's first
+            // bytes take ~5s on a cold edge, so two pages of lookahead still left
+            // every third page cold. PLA (ByteDance, SIGCOMM'26) scales the range
+            // with scrolling speed; a fixed third page is the cheap version of it.
+            preloadPage(at: index + 3)
         }
     }
 }

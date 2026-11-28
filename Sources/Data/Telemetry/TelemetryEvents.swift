@@ -106,6 +106,12 @@ enum Telemetry {
         }
     }
 
+    /// Which candidate answered the upstream race.
+    enum UpstreamWinner: String {
+        case primary
+        case variant
+    }
+
     /// `AVPlayerItemErrorLogEvent.errorDomain` is an Apple-internal string; the
     /// enum keeps the dimension small across OS versions even if the spelling
     /// drifts, and `.other` carries the fact that it drifted.
@@ -249,6 +255,21 @@ enum Telemetry {
                 "error.status": .int(status),
                 "rendition.host": .string(host.rawValue)
             ]
+        )
+    }
+
+    /// The upstream race, reported once per cold video: which `line` answered
+    /// first and how long it took. No URL, no id — just whether hedging worked.
+    static func upstreamChoice(line: Int?, winner: UpstreamWinner, ttfbMs: Double) -> TelemetryEvent {
+        var attributes: [String: TelemetryAttribute] = [
+            "winner": .string(winner.rawValue),
+            "ttfb.ms": .double(ttfbMs)
+        ]
+        if let line { attributes["line"] = .int(line) }
+        return TelemetryEvent(
+            eventName: "dulo.upstream.choice",
+            severity: .info,
+            attributes: attributes
         )
     }
 
