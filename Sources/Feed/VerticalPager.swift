@@ -1088,31 +1088,10 @@ struct VerticalPager: UIViewControllerRepresentable {
                 return currentSlideUrls[idx.item]
             }
             ImagePipeline.shared.prefetch(urls: urls)
-
-            // Preload upcoming Live Photo motion video loops in horizontal gallery!
-            for idx in indexPaths {
-                let item = idx.item
-                guard item < currentSlides.count else { continue }
-                let slide = currentSlides[item]
-                if let motionUrlStr = slide.motionVideoUrl, let url = URL(string: motionUrlStr) {
-                    let slideKey = "\(currentItem?.video.id ?? "feed")_\(slide.id)"
-                    MediaPreloadManager.shared.preload(
-                        url: url,
-                        key: slideKey,
-                        targetSize: MediaPreloadManager.livePhotoPreloadSize
-                    )
-                }
-            }
         }
 
         func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-            for idx in indexPaths {
-                let item = idx.item
-                guard item < currentSlides.count else { continue }
-                let slide = currentSlides[item]
-                let slideKey = "\(currentItem?.video.id ?? "feed")_\(slide.id)"
-                MediaPreloadManager.shared.cancel(key: slideKey)
-            }
+            // Nothing to cancel: slide images land in bounded NSCache/disk tiers.
         }
 
         // MARK: - Horizontal Scroll & Sliding Window
@@ -1160,8 +1139,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         var viewModel: FeedViewModel
         weak var controller: FeedCollectionViewController?
 
-        private var currentlyPinnedKeys: Set<String> = []
-
         /// Prewarm anchor and hysteresis direction.
         private var prewarmAnchorIndex = 0
         private var prewarmDirection: PrewarmDirection = .next
@@ -1170,13 +1147,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             self.store = store
             self.viewModel = viewModel
             super.init()
-        }
-
-        deinit {
-            for k in currentlyPinnedKeys {
-                MediaCacheStorage.shared.unpin(key: k)
-            }
-            currentlyPinnedKeys.removeAll()
         }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -1255,7 +1225,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 let index = indexPath.item
                 guard index >= 0, index < store.items.count else { continue }
                 let videoId = store.items[index].video.id
-                MediaPreloadManager.shared.cancel(key: videoId)
                 viewModel.cancelResolve(for: videoId)
             }
         }
@@ -1322,8 +1291,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             let targetIndex = max(0, min(store.items.count - 1, Int(round(targetContentOffset.pointee.y / pageHeight))))
             guard targetIndex >= 0 && targetIndex < store.items.count else { return }
 
-            let velocityY = abs(velocity.y)
-            let targetItem = store.items[targetIndex]
             let newDirection: PrewarmDirection = targetIndex < prewarmAnchorIndex ? .previous : .next
             prewarmDirection = newDirection
             let target = PrewarmPolicy.targetIndex(
@@ -1341,16 +1308,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             // settle: that is the difference between a ~0.35s and a ~1.3s first
             // frame when the page was not warmed ahead of time.
             preloadPage(at: targetIndex)
-
-            // Velocity Gating (Doom-Scrolling Protection): a flick that will
-            // travel further makes N+1/N+2 stale before they finish, so only the
-            // page that is about to play keeps its bytes.
-            if velocityY > 2.5 {
-                let retained: Set<String> = [targetItem.video.id]
-                MediaPreloadManager.shared.cancelAllExcept(retainedKeys: retained)
-            } else {
-                preloadAhead(from: targetIndex)
-            }
+            preloadAhead(from: targetIndex)
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -1405,43 +1363,14 @@ struct VerticalPager: UIViewControllerRepresentable {
                 store.prewarmStreamId = nextPrewarm
             }
 
-            // Cancel stale preloads outside immediate [index - 1 ... index + 2] window
-            var retainedKeys = Set<String>()
-            for i in max(0, index - 1)...min(store.items.count - 1, index + 2) {
-                retainedKeys.insert(store.items[i].video.id)
-            }
-            MediaPreloadManager.shared.cancelAllExcept(retainedKeys: retainedKeys)
-
-            // Pin active & prewarm items in disk storage (unpinning previous items to prevent cache pin leak)
-            var newPinnedKeys: Set<String> = [MediaCacheKey.key(for: store.items[index].video.id)]
-            if let prewarmId = store.prewarmStreamId,
-               let prewarmItem = store.items.first(where: { $0.streamId == prewarmId }) {
-                newPinnedKeys.insert(MediaCacheKey.key(for: prewarmItem.video.id))
-            }
-            // The second lookahead page is preloaded too, so its bytes must not be
-            // evicted before the swipe that consumes them.
-            if index + 2 < store.items.count {
-                newPinnedKeys.insert(MediaCacheKey.key(for: store.items[index + 2].video.id))
-            }
-            let toUnpin = currentlyPinnedKeys.subtracting(newPinnedKeys)
-            for k in toUnpin {
-                MediaCacheStorage.shared.unpin(key: k)
-            }
-            for k in newPinnedKeys.subtracting(currentlyPinnedKeys) {
-                MediaCacheStorage.shared.pin(key: k)
-            }
-            currentlyPinnedKeys = newPinnedKeys
-
             store.appendNextIfNeeded(near: index)
             applyRolesIfChanged()
             preloadAhead(from: index)
         }
 
-        /// Resolve one page and warm its first bytes.
-        ///
-        /// Idempotent by construction: the resolve is shared through the view
-        /// model's in-flight map, and `MediaPreloadManager` returns early when the
-        /// key already holds `targetSize` bytes.
+        /// Resolve one page and prefetch its cover, so landing on it pays
+        /// neither cost. Idempotent by construction: the resolve is shared
+        /// through the view model's in-flight map.
         func preloadPage(at index: Int) {
             guard index >= 0 && index < store.items.count else { return }
             let videoId = store.items[index].video.id
@@ -1451,46 +1380,19 @@ struct VerticalPager: UIViewControllerRepresentable {
                 let result = await viewModel?.resolveMedia(id: videoId, force: false, priority: 1)
                 guard case .ready(let lease) = result else { return }
 
-                // 1. Prefetch cover image
                 if let coverStr = lease.value.coverImageUrl, let url = URL(string: coverStr) {
                     ImagePipeline.shared.prefetch(urls: [url])
-                }
-
-                // 2. Preload media based on post mode
-                switch lease.value {
-                case .video(let playUrl, _, _, _):
-                    if let url = URL(string: playUrl) {
-                        MediaPreloadManager.shared.preload(url: url, key: videoId, targetSize: MediaPreloadManager.videoPreloadSize)
-                    }
-                case .images(_, _, let slides):
-                    // Multi-modal Live Photo preloading: strictly preload ONLY the first slide's motion video loop!
-                    if let firstSlide = slides.first,
-                       let motionUrlStr = firstSlide.motionVideoUrl,
-                       let url = URL(string: motionUrlStr) {
-                        let motionKey = "\(videoId)_\(firstSlide.id)"
-                        MediaPreloadManager.shared.preload(
-                            url: url,
-                            key: motionKey,
-                            targetSize: MediaPreloadManager.livePhotoPreloadSize
-                        )
-                    }
                 }
             }
         }
 
-        /// Lookahead depth 2.
-        ///
-        /// One page is not enough. A cold page costs ~2s of resolve plus ~1s of
-        /// first bytes, while normal scrolling swipes every 2-3s — measured on
-        /// build 8, N+1 alone left 40% of pages cold (`WAN_CDN` p50 TTFF 1.35s
-        /// against 0.35s when the bytes were already on disk).
+        /// Resolve-and-cover lookahead for the next three pages. The resolve is
+        /// deduplicated in-flight, so the per-page cost is one detail call
+        /// through nec plus one cover fetch — cheap enough to run ahead of a
+        /// 2-3s swipe cadence.
         func preloadAhead(from index: Int) {
             preloadPage(at: index + 1)
             preloadPage(at: index + 2)
-            // Depth 3: the measured swipe cadence is 2-3s while one page's first
-            // bytes take ~5s on a cold edge, so two pages of lookahead still left
-            // every third page cold. PLA (ByteDance, SIGCOMM'26) scales the range
-            // with scrolling speed; a fixed third page is the cheap version of it.
             preloadPage(at: index + 3)
         }
     }

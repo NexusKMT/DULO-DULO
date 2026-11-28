@@ -94,10 +94,7 @@ public final class FeedPlayerPool {
 
             guard let url = URL(string: playUrl) else { return }
 
-            let playbackUrl = LocalMediaProxyServer.shared.proxyUrl(for: url, cacheKey: videoId)
-            // Headers (UA/Referer) are injected by LocalMediaProxyServer; AVURLAsset
-            // does not expose a supported per-asset HTTP header dictionary on iOS 15.
-            let asset = AVURLAsset(url: playbackUrl)
+            let asset = AVURLAsset(url: url)
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 2.0 // 2.0s lean buffer for A9 2GB RAM
 
@@ -195,8 +192,7 @@ public final class FeedPlayerPool {
             guard let url = URL(string: urlString) else { return }
             currentUrl = urlString
 
-            let playbackUrl = LocalMediaProxyServer.shared.proxyUrl(for: url)
-            let asset = AVURLAsset(url: playbackUrl)
+            let asset = AVURLAsset(url: url)
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 2.0
             player.replaceCurrentItem(with: item)
@@ -377,14 +373,10 @@ public final class FeedPlayerPool {
 
     public func handleForegroundEntered() {
         // A real background -> foreground transition is explicit user intent.
-        // Restore the proxy before the reducer replays the current owner, so a
-        // socket that died while suspended cannot be reused.
-        LocalMediaProxyServer.shared.ensureRunning()
         applyAudio(.foregroundEntered)
     }
 
     public func handleAppBecomeActive() {
-        LocalMediaProxyServer.shared.ensureRunning()
         #if canImport(AVFAudio)
         PlayerFactory.configureAudioSession()
         #endif
