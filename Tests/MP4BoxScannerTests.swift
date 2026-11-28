@@ -51,7 +51,7 @@ final class MP4BoxScannerTests: XCTestCase {
         var data = box("ftyp", size: 32, payload: 24)
         data.append(box("moov", size: 133_717))
         XCTAssertEqual(MP4BoxScanner.moovEnd(in: data), 133_749)
-        XCTAssertEqual(scan(data, chunkSize: 7), .moovEnds(at: 133_749))
+        XCTAssertEqual(scan(data, chunkSize: 7), .moov(start: 32, end: 133_749))
     }
 
     func testMoovBehindFreeBoxOnLongVideo() {
@@ -62,14 +62,14 @@ final class MP4BoxScannerTests: XCTestCase {
         let expected = Int64(32 + 4_096 + 2_022_417)
 
         XCTAssertEqual(MP4BoxScanner.moovEnd(in: data), expected)
-        XCTAssertEqual(scan(data, chunkSize: 512), .moovEnds(at: expected))
-        XCTAssertEqual(scan(data, chunkSize: 1), .moovEnds(at: expected))
+        XCTAssertEqual(scan(data, chunkSize: 512), .moov(start: 4_128, end: expected))
+        XCTAssertEqual(scan(data, chunkSize: 1), .moov(start: 4_128, end: expected))
     }
 
     func testMoovWith64BitSize() {
         let data = largeBox("moov", size: 2_000_000)
         XCTAssertEqual(MP4BoxScanner.moovEnd(in: data), 2_000_000)
-        XCTAssertEqual(scan(data, chunkSize: 3), .moovEnds(at: 2_000_000))
+        XCTAssertEqual(scan(data, chunkSize: 3), .moov(start: 0, end: 2_000_000))
     }
 
     // MARK: Not budgetable from the head

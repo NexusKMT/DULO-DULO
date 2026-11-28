@@ -19,8 +19,9 @@ public struct MP4BoxScanner {
     public enum Finding: Equatable {
         /// Not enough bytes yet; feed the next chunk (they must be contiguous).
         case needMore
-        /// `moov` ends at this absolute offset; everything below it is decodable.
-        case moovEnds(at: Int64)
+        /// Bounds of the `moov` box. Preload needs the bytes as well as the end:
+        /// the index itself is what says how many bytes the first seconds need.
+        case moov(start: Int64, end: Int64)
         /// `mdat` came before `moov`: the index is at EOF, the head is not enough.
         case mdatBeforeMoov
         /// Not a shape whose head can be budgeted (box to EOF, absurd size, …).
@@ -118,7 +119,7 @@ public struct MP4BoxScanner {
         }
 
         if type == "moov" {
-            return .finding(.moovEnds(at: nextHeaderOffset + boxSize))
+            return .finding(.moov(start: nextHeaderOffset, end: nextHeaderOffset + boxSize))
         }
         if type == "mdat" {
             return .finding(.mdatBeforeMoov)
@@ -130,8 +131,8 @@ public struct MP4BoxScanner {
     /// `moov` end if the prefix is enough to decide, otherwise nil.
     public static func moovEnd(in data: Data) -> Int64? {
         var scanner = MP4BoxScanner()
-        if case .moovEnds(let offset) = scanner.consume(data, chunkOffset: 0) {
-            return offset
+        if case .moov(_, let end) = scanner.consume(data, chunkOffset: 0) {
+            return end
         }
         return nil
     }
