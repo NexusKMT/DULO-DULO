@@ -541,8 +541,17 @@ struct VerticalPager: UIViewControllerRepresentable {
         private func hasDecodedFrame() -> Bool {
             guard let videoOutput,
                   videoPlayer.currentItem != nil else { return false }
-            let time = videoPlayer.currentTime()
+            let hostTime = videoOutput.itemTime(forHostTime: CACurrentMediaTime())
+            let time = hostTime.isValid && !hostTime.isIndefinite
+                ? hostTime
+                : videoPlayer.currentTime()
             guard time.isValid && !time.isIndefinite else { return false }
+            if videoOutput.hasNewPixelBuffer(forItemTime: time) {
+                return videoOutput.copyPixelBuffer(
+                    forItemTime: time,
+                    itemTimeForDisplay: nil
+                ) != nil
+            }
             return videoOutput.copyPixelBuffer(
                 forItemTime: time,
                 itemTimeForDisplay: nil
@@ -632,12 +641,16 @@ struct VerticalPager: UIViewControllerRepresentable {
             let sequence = revealSequence
             pendingRevealFallback?.cancel()
             pendingRevealFallback = Task { @MainActor [weak self] in
+                guard let self else { return }
                 for _ in 0..<40 {
                     try? await Task.sleep(nanoseconds: 50_000_000)
-                    guard !Task.isCancelled, let self, self.revealSequence == sequence else { return }
+                    guard !Task.isCancelled, self.revealSequence == sequence else { return }
                     guard self.hasDecodedFrame() else { continue }
                     self.markReadyFromLayerCallback()
-                    if self.singlePlayerView.alpha == 1.0 { return }
+                    if self.singlePlayerView.alpha == 1.0 {
+                        self.pendingRevealFallback = nil
+                        return
+                    }
                 }
                 self.pendingRevealFallback = nil
             }
