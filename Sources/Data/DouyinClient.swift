@@ -98,6 +98,31 @@ struct DouyinClient {
     }
 
     private static func media(from aweme: Aweme, awemeId: String) throws -> PlayableMedia {
+        let slides = gallerySlides(from: aweme, awemeId: awemeId)
+
+        if let mediaType = aweme.mediaType {
+            if mediaType == 4 {
+                guard let video = aweme.video, let content = videoContent(video) else {
+                    throw Failure.notFound
+                }
+                return content
+            }
+            if mediaType == 2 || mediaType == 42 {
+                guard !slides.isEmpty else { throw Failure.notFound }
+                return galleryMedia(from: aweme, slides: slides)
+            }
+        }
+
+        if !slides.isEmpty {
+            return galleryMedia(from: aweme, slides: slides)
+        }
+        if let video = aweme.video, let content = videoContent(video) {
+            return content
+        }
+        throw Failure.notFound
+    }
+
+    private static func gallerySlides(from aweme: Aweme, awemeId: String) -> [GallerySlide] {
         var slides: [GallerySlide] = []
         for image in aweme.images ?? [] {
             guard let slide = gallerySlide(from: image, id: "\(awemeId)_\(slides.count)") else {
@@ -105,14 +130,12 @@ struct DouyinClient {
             }
             slides.append(slide)
         }
-        if !slides.isEmpty {
-            let music = aweme.music?.playUrl?.urlList?.first.flatMap { URL(string: $0)?.absoluteString }
-            return .images(music: music, slides: slides)
-        }
-        if let video = aweme.video, let content = videoContent(video) {
-            return content
-        }
-        throw Failure.notFound
+        return slides
+    }
+
+    private static func galleryMedia(from aweme: Aweme, slides: [GallerySlide]) -> PlayableMedia {
+        let music = aweme.music?.playUrl?.urlList?.first.flatMap { URL(string: $0)?.absoluteString }
+        return .images(music: music, slides: slides)
     }
 
     private static func videoContent(_ video: Video) -> PlayableMedia? {
@@ -124,7 +147,7 @@ struct DouyinClient {
         guard let raw = image.urlList?.first, !raw.isEmpty, let url = URL(string: raw) else {
             return nil
         }
-        let motion = image.video?.playAddr?.urlList?.first.flatMap { URL(string: $0)?.absoluteString }
+        let motion = image.video.flatMap { playURL(of: $0) }?.absoluteString
         return GallerySlide(
             id: id,
             imageUrl: url.absoluteString,
@@ -192,16 +215,19 @@ private struct Aweme: Decodable {
     let video: Video?
     let images: [Image]?
     let music: Music?
+    let mediaType: Int?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         video = try? container.decode(Video.self, forKey: .video)
         images = try? container.decode([Image].self, forKey: .images)
         music = try? container.decode(Music.self, forKey: .music)
+        mediaType = container.lenientInt(.mediaType)
     }
 
     private enum CodingKeys: String, CodingKey {
         case video, images, music
+        case mediaType = "media_type"
     }
 }
 
