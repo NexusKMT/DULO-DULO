@@ -155,16 +155,42 @@ struct DouyinClient {
             return Rendition(
                 url: url,
                 isH265: flagged || looksLikeH265(url: raw, gearName: stream.gearName),
-                bitRate: stream.bitRate ?? 0
+                bitRate: stream.bitRate ?? 0,
+                height: resolutionHeight(from: stream.definition)
             )
         }
-        let candidates = allowsHEVC ? renditions : renditions.filter { !$0.isH265 }
-        if let best = candidates.max(by: { $0.bitRate < $1.bitRate }) { return best.url }
+        let candidates: [Rendition]
+        if allowsHEVC {
+            candidates = renditions.filter {
+                !$0.isH265 || ($0.height ?? 0) <= FleetDeviceCatalog.maxHEVCHeight
+            }
+        } else {
+            candidates = renditions.filter { !$0.isH265 }
+        }
+        if allowsHEVC {
+            if let best = candidates.max(by: {
+                let left = $0.height ?? 0
+                let right = $1.height ?? 0
+                if left != right { return left < right }
+                return $0.bitRate < $1.bitRate
+            }) {
+                return best.url
+            }
+        } else if let best = candidates.max(by: { $0.bitRate < $1.bitRate }) {
+            return best.url
+        }
         if let raw = video.playAddrH264?.urlList?.first, !raw.isEmpty, let url = URL(string: raw) {
             return url
         }
         guard let raw = video.playAddr?.urlList?.first, !raw.isEmpty else { return nil }
         return URL(string: raw)
+    }
+
+    private static func resolutionHeight(from definition: String?) -> Int? {
+        guard let definition = definition?.lowercased() else { return nil }
+        if definition == "4k" { return 2160 }
+        let digits = definition.prefix(while: { $0.isNumber })
+        return Int(String(digits))
     }
 
     private static func motionURL(of video: Video) -> URL? {
@@ -181,6 +207,7 @@ struct DouyinClient {
         let url: URL
         let isH265: Bool
         let bitRate: Int64
+        let height: Int?
     }
 }
 
@@ -224,6 +251,7 @@ private struct BitRate: Decodable {
     let gearName: String?
     let isH265: Bool?
     let playAddr: URLList?
+    let definition: String?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -231,6 +259,13 @@ private struct BitRate: Decodable {
         gearName = container.lenientString(.gearName)
         isH265 = container.lenientBool(.isH265)
         playAddr = try container.decodeIfPresent(URLList.self, forKey: .playAddr)
+        if let raw = try? container.decode(String.self, forKey: .videoExtra),
+           let data = raw.data(using: .utf8),
+           let extra = try? JSONDecoder().decode(VideoExtra.self, from: data) {
+            definition = extra.definition
+        } else {
+            definition = nil
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -238,7 +273,12 @@ private struct BitRate: Decodable {
         case gearName = "gear_name"
         case isH265 = "is_h265"
         case playAddr = "play_addr"
+        case videoExtra = "video_extra"
     }
+}
+
+private struct VideoExtra: Decodable {
+    let definition: String?
 }
 
 private struct Image: Decodable {

@@ -6,6 +6,8 @@ enum FleetDeviceCatalog {
         "iPad6,11", "iPad6,12",
     ]
 
+    static let maxHEVCHeight = 1080
+
     static var allowsHEVC: Bool {
         allowsHEVC(machine: machineIdentifier)
     }
