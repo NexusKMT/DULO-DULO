@@ -963,26 +963,59 @@ struct VerticalPager: UIViewControllerRepresentable {
         var store: FeedStreamStore
         var viewModel: FeedViewModel
         weak var controller: FeedCollectionViewController?
-        private var resignObserver: NSObjectProtocol?
+        private var lifecycleObservers: [NSObjectProtocol] = []
 
         init(store: FeedStreamStore, viewModel: FeedViewModel) {
             self.store = store
             self.viewModel = viewModel
             super.init()
-            resignObserver = NotificationCenter.default.addObserver(
-                forName: UIApplication.willResignActiveNotification,
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.pauseVisiblePlayback()
                 }
-            }
+            })
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refreshVisiblePlayback()
+                }
+            })
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: AVAudioSession.sharedInstance(),
+                queue: .main
+            ) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self,
+                          let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                          AVAudioSession.InterruptionType(rawValue: raw) == .ended,
+                          UIApplication.shared.applicationState == .active else { return }
+                    self.refreshVisiblePlayback()
+                }
+            })
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: AVAudioSession.sharedInstance(),
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self,
+                          UIApplication.shared.applicationState == .active else { return }
+                    self.refreshVisiblePlayback()
+                }
+            })
         }
 
         deinit {
-            if let resignObserver {
-                NotificationCenter.default.removeObserver(resignObserver)
+            for observer in lifecycleObservers {
+                NotificationCenter.default.removeObserver(observer)
             }
         }
 
