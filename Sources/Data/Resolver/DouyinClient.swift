@@ -277,21 +277,18 @@ private struct DetailEnvelope: Decodable {
 }
 
 private struct Aweme: Decodable {
-    let awemeId: String?
     let video: Video?
     let images: [Image]?
     let music: Music?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        awemeId = container.lenientString(.awemeId)
         video = try? container.decode(Video.self, forKey: .video)
         images = try? container.decode([Image].self, forKey: .images)
         music = try? container.decode(Music.self, forKey: .music)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case awemeId = "aweme_id"
         case video, images, music
     }
 }

@@ -16,23 +16,15 @@ import UIKit
 public final class PlaybackInterruptionCoordinator {
     public static let shared = PlaybackInterruptionCoordinator()
 
-    private var observers: [NSObjectProtocol] = []
-
     public init() {
         setupObservers()
-    }
-
-    deinit {
-        for obs in observers {
-            NotificationCenter.default.removeObserver(obs)
-        }
     }
 
     // MARK: - Lifecycle & Hardware Notification Observers
 
     private func setupObservers() {
         #if canImport(UIKit)
-        let o1 = NotificationCenter.default.addObserver(
+        _ = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification,
             object: nil,
             queue: .main
@@ -42,7 +34,7 @@ public final class PlaybackInterruptionCoordinator {
             }
         }
 
-        let o2 = NotificationCenter.default.addObserver(
+        _ = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
@@ -56,7 +48,7 @@ public final class PlaybackInterruptionCoordinator {
         // transition, not when Control Center or a notification banner merely
         // deactivates the app. That makes it usable as explicit user intent
         // without resurrecting audio just because an overlay was dismissed.
-        let foreground = NotificationCenter.default.addObserver(
+        _ = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil,
             queue: .main
@@ -65,11 +57,10 @@ public final class PlaybackInterruptionCoordinator {
                 self?.handleAppWillEnterForeground()
             }
         }
-        observers.append(contentsOf: [o1, o2, foreground])
         #endif
 
         #if canImport(AVFAudio)
-        let o3 = NotificationCenter.default.addObserver(
+        _ = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil,
             queue: .main
@@ -79,7 +70,7 @@ public final class PlaybackInterruptionCoordinator {
             }
         }
 
-        let o4 = NotificationCenter.default.addObserver(
+        _ = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
             queue: .main
@@ -88,7 +79,6 @@ public final class PlaybackInterruptionCoordinator {
                 self?.handleAudioRouteChange(notification: notification)
             }
         }
-        observers.append(contentsOf: [o3, o4])
         #endif
     }
 

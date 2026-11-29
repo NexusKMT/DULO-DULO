@@ -94,9 +94,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 collectionView.performBatchUpdates {
                     collectionView.insertItems(at: indexPaths)
                 }
-            } else if itemCount != lastReportedCount {
-                lastReportedCount = itemCount
-                collectionView.reloadData()
             }
         }
 
@@ -1201,10 +1198,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            confirmSettledPage(scrollView)
-        }
-
-        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
             confirmSettledPage(scrollView)
         }
 

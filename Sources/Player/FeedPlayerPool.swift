@@ -23,9 +23,7 @@ public final class FeedPlayerPool {
 
     @MainActor
     public final class PlayerSlot {
-        public let slotIndex: Int
         public let player = AVPlayer()
-        private var endObserver: NSObjectProtocol?
 
         public private(set) var currentStreamId: Int64?
         public private(set) var currentVideoId: String?
@@ -36,14 +34,13 @@ public final class FeedPlayerPool {
             player.volume = muted ? 0.0 : 1.0
         }
 
-        public init(slotIndex: Int) {
-            self.slotIndex = slotIndex
+        public init() {
             player.automaticallyWaitsToMinimizeStalling = true
             player.preventsDisplaySleepDuringVideoPlayback = true
             player.actionAtItemEnd = .none
 
             // Gapless single-item loop: keeps the existing VTDecompressionSession alive across loops
-            endObserver = NotificationCenter.default.addObserver(
+            _ = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: nil,
                 queue: .main
@@ -128,12 +125,6 @@ public final class FeedPlayerPool {
             player.pause()
             player.replaceCurrentItem(with: nil) // Immediately release VTDecompressionSession to mediaserverd!
         }
-
-        deinit {
-            if let endObserver {
-                NotificationCenter.default.removeObserver(endObserver)
-            }
-        }
     }
 
     // MARK: - Background Audio Player (CoreAudio only, 0 VideoToolbox decoders)
@@ -141,7 +132,6 @@ public final class FeedPlayerPool {
     @MainActor
     public final class BgmAudioPlayer {
         private let player = AVPlayer()
-        private var endObserver: NSObjectProtocol?
         public private(set) var currentUrl: String?
 
         /// Set by the pool. A queued end notification must only loop while
@@ -152,7 +142,7 @@ public final class FeedPlayerPool {
             player.automaticallyWaitsToMinimizeStalling = false
             player.actionAtItemEnd = .none
 
-            endObserver = NotificationCenter.default.addObserver(
+            _ = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: nil,
                 queue: .main
@@ -177,10 +167,6 @@ public final class FeedPlayerPool {
 
         public var isPlaying: Bool {
             player.timeControlStatus == .playing
-        }
-
-        public func resume() {
-            player.play()
         }
 
         public func play(urlString: String) {
@@ -209,16 +195,10 @@ public final class FeedPlayerPool {
             player.replaceCurrentItem(with: nil)
             currentUrl = nil
         }
-
-        deinit {
-            if let endObserver {
-                NotificationCenter.default.removeObserver(endObserver)
-            }
-        }
     }
 
-    public let activeSlot = PlayerSlot(slotIndex: 0)
-    public let standbySlot = PlayerSlot(slotIndex: 1)
+    public let activeSlot = PlayerSlot()
+    public let standbySlot = PlayerSlot()
     public let bgmPlayer = BgmAudioPlayer()
 
     /// Actual implementation state. Never use this as the source of truth for
@@ -446,13 +426,6 @@ public final class FeedPlayerPool {
             playUrl: url,
             autoplay: false
         )
-    }
-
-    public func pauseAll() {
-        activeSlot.pause()
-        standbySlot.pause()
-        bgmPlayer.pause()
-        currentPlayingSlot = nil
     }
 
     /// Test-only reset that also clears the policy state.

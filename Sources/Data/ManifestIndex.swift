@@ -7,10 +7,6 @@ import Foundation
 /// points at is ~44 KB, so a cold launch decodes 200 items instead of 28,287.
 struct ManifestIndex: Decodable {
     let schemaVersion: Int
-    /// Content stamp of the manifest this index was cut from (`s/<build>/…`).
-    /// Shard paths are immutable per build, so a stamp change means the queue
-    /// must be rebuilt rather than spliced.
-    let build: String
     let shardSize: Int
     let count: Int
     let shards: [ShardRef]
