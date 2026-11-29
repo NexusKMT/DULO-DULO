@@ -10,7 +10,7 @@ let package = Package(
             sources: [
                 "Data",
                 "Feed/FeedState.swift",
-                "Player/MediaContentMode.swift",
+                "Player/PlayerSurface.swift",
             ]
         ),
     ]
