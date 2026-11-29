@@ -10,7 +10,7 @@ let package = Package(
             sources: [
                 "Core",
                 "Features/Feed/FeedState.swift",
-                "Features/Feed/Playback/PlayerSurface.swift",
+                "Features/Feed/PlayerSurface.swift",
             ]
         ),
     ]

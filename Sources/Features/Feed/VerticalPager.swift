@@ -242,6 +242,7 @@ struct VerticalPager: UIViewControllerRepresentable {
         static let reuseId = "FeedVideoCell"
 
         let singlePlayerView = PlayerLayerContainer()
+        private let videoPlayer = AVPlayer()
 
         private var horizontalLayout: UICollectionViewFlowLayout?
         private var horizontalCollectionView: HorizontalPagingCollectionView?
@@ -255,7 +256,6 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         private(set) var currentItem: FeedStreamItem?
         private var currentTask: Task<Void, Never>?
-        private weak var attachedSlot: FeedPlayerPool.PlayerSlot?
         private var currentViewModel: FeedViewModel?
         private var currentStore: FeedStreamStore?
         private var motionDebounceTask: Task<Void, Never>?
@@ -263,8 +263,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var itemFailureObserver: NSObjectProtocol?
         private weak var observedItem: AVPlayerItem?
         private var readyItem: AVPlayerItem?
-        private var playerCurrentItemObservation: NSKeyValueObservation?
-        private weak var observedCurrentItemPlayer: AVPlayer?
         private var pendingRevealFallback: Task<Void, Never>?
         private var revealSequence: UInt64 = 0
         private var isRecoveringPlayback = false
@@ -274,9 +272,12 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var currentSlides: [GallerySlide] = []
         private var currentSlideIndex: Int = 0
         private var isReconfiguring = false
+        private var currentVideoUrl: String?
         private var currentBgmUrl: String?
+        private var loadedBgmUrl: String?
+        private let bgmPlayer = AVPlayer()
         private let motionPlayer = AVPlayer()
-        private var motionEndObserver: NSObjectProtocol?
+        private var playerEndObserver: NSObjectProtocol?
         private var currentMotionUrl: String?
 
         override init(frame: CGRect) {
@@ -305,33 +306,54 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.clipsToBounds = false
             contentView.addSubview(singlePlayerView)
 
+            videoPlayer.automaticallyWaitsToMinimizeStalling = true
+            videoPlayer.preventsDisplaySleepDuringVideoPlayback = true
+            videoPlayer.actionAtItemEnd = .none
+
+            bgmPlayer.automaticallyWaitsToMinimizeStalling = false
+            bgmPlayer.actionAtItemEnd = .none
+
             motionPlayer.isMuted = true
             motionPlayer.volume = 0.0
             motionPlayer.actionAtItemEnd = .none
-            motionEndObserver = NotificationCenter.default.addObserver(
+
+            playerEndObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: nil,
                 queue: .main
             ) { [weak self] notification in
                 MainActor.assumeIsolated {
-                    guard let self,
-                          let item = self.motionPlayer.currentItem,
-                          (notification.object as? AVPlayerItem) === item,
-                          self.motionPlayer.timeControlStatus != .paused else { return }
-                    self.motionPlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                        Task { @MainActor [weak self] in
-                            guard let self,
-                                  self.motionPlayer.timeControlStatus != .paused else { return }
-                            self.motionPlayer.play()
-                        }
-                    }
+                    self?.restartEndedPlayer(notification)
                 }
             }
         }
 
         deinit {
-            if let motionEndObserver {
-                NotificationCenter.default.removeObserver(motionEndObserver)
+            if let playerEndObserver {
+                NotificationCenter.default.removeObserver(playerEndObserver)
+            }
+        }
+
+        private func restartEndedPlayer(_ notification: Notification) {
+            guard let ended = notification.object as? AVPlayerItem else { return }
+            if videoPlayer.currentItem === ended {
+                restart(videoPlayer)
+            }
+            if bgmPlayer.currentItem === ended {
+                restart(bgmPlayer)
+            }
+            if motionPlayer.currentItem === ended {
+                restart(motionPlayer)
+            }
+        }
+
+        private func restart(_ player: AVPlayer) {
+            guard player.timeControlStatus != .paused else { return }
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak player] _ in
+                Task { @MainActor in
+                    guard let player, player.timeControlStatus != .paused else { return }
+                    player.play()
+                }
             }
         }
 
@@ -394,6 +416,7 @@ struct VerticalPager: UIViewControllerRepresentable {
 
             deactivate()
             currentItem = nil
+            currentVideoUrl = nil
             currentBgmUrl = nil
             cellMode = .unconfigured
 
@@ -408,10 +431,11 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func detachPlayer() {
-            attachedSlot = nil
             clearItemObservers()
-            invalidatePlayerCurrentItemObservation()
             clearReadyState()
+            videoPlayer.pause()
+            videoPlayer.replaceCurrentItem(with: nil)
+            currentVideoUrl = nil
             singlePlayerView.playerLayer.player = nil
             singlePlayerView.alpha = 0.0
             singlePlayerView.onReadyForDisplay = nil
@@ -420,11 +444,17 @@ struct VerticalPager: UIViewControllerRepresentable {
         func deactivate() {
             motionDebounceTask?.cancel()
             stopMotion()
+            stopBgm()
             if let cv = horizontalCollectionView,
                let cell = cv.cellForItem(at: IndexPath(item: currentSlideIndex, section: 0)) as? GallerySlideCell {
                 cell.detachMotion()
             }
             detachPlayer()
+        }
+
+        func pausePlayback() {
+            videoPlayer.pause()
+            bgmPlayer.pause()
         }
 
         private func playMotion(url: String) {
@@ -465,31 +495,64 @@ struct VerticalPager: UIViewControllerRepresentable {
             pendingRevealFallback = nil
         }
 
-        private func invalidatePlayerCurrentItemObservation() {
-            playerCurrentItemObservation?.invalidate()
-            playerCurrentItemObservation = nil
-            observedCurrentItemPlayer = nil
-        }
-
-        private func observePlayerCurrentItem(_ player: AVPlayer) {
-            if playerCurrentItemObservation != nil, observedCurrentItemPlayer === player { return }
-            invalidatePlayerCurrentItemObservation()
-            observedCurrentItemPlayer = player
-            playerCurrentItemObservation = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in
-                    self?.handlePlayerItemChanged()
-                }
+        private func playVideo(urlString: String) {
+            guard let url = URL(string: urlString) else { return }
+            if currentVideoUrl != urlString
+                || videoPlayer.currentItem == nil
+                || videoPlayer.currentItem?.status == .failed
+                || videoPlayer.error != nil {
+                currentVideoUrl = urlString
+                clearItemObservers()
+                clearReadyState()
+                videoPlayer.pause()
+                let item = AVPlayerItem(asset: AVURLAsset(url: url))
+                item.preferredForwardBufferDuration = 2.0
+                videoPlayer.replaceCurrentItem(with: item)
             }
+            attachVideo()
+            AudioSessionLifecycle.activateAudioSession()
+            videoPlayer.playImmediately(atRate: 1.0)
         }
 
-        private func handlePlayerItemChanged() {
-            guard let slot = attachedSlot,
-                  singlePlayerView.playerLayer.player === slot.player else { return }
-            clearReadyState()
+        private func playBgm(urlString: String?) {
+            videoPlayer.pause()
+            guard let urlString, let url = URL(string: urlString) else {
+                stopBgm()
+                AudioSessionLifecycle.deactivateAudioSession()
+                return
+            }
+            if loadedBgmUrl == urlString, bgmPlayer.currentItem != nil {
+                AudioSessionLifecycle.activateAudioSession()
+                bgmPlayer.play()
+                return
+            }
+            stopBgm()
+            loadedBgmUrl = urlString
+            let item = AVPlayerItem(asset: AVURLAsset(url: url))
+            item.preferredForwardBufferDuration = 2.0
+            bgmPlayer.replaceCurrentItem(with: item)
+            AudioSessionLifecycle.activateAudioSession()
+            bgmPlayer.play()
+        }
+
+        private func stopBgm() {
+            bgmPlayer.pause()
+            bgmPlayer.replaceCurrentItem(with: nil)
+            loadedBgmUrl = nil
+        }
+
+        private func attachVideo() {
             guard singlePlayerView.isHidden == false else { return }
-            singlePlayerView.alpha = 0.0
-            observeItemStatus(slot.player.currentItem, videoId: currentItem?.video.id)
-            armReadyReveal()
+            applyContentMode()
+            singlePlayerView.playerLayer.player = videoPlayer
+            let item = videoPlayer.currentItem
+            if readyItem !== item { clearReadyState() }
+            observeItemStatus(item, videoId: currentItem?.video.id)
+            if isLayerReady(for: videoPlayer) {
+                revealReadyLayer()
+            } else {
+                armReadyReveal()
+            }
         }
 
         private func armReadyReveal() {
@@ -513,16 +576,15 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         private func markReadyFromLayerCallback() {
-            guard let slot = attachedSlot,
-                  singlePlayerView.playerLayer.player === slot.player,
+            guard singlePlayerView.playerLayer.player === videoPlayer,
                   singlePlayerView.playerLayer.isReadyForDisplay,
-                  let item = slot.player.currentItem else { return }
+                  let item = videoPlayer.currentItem else { return }
             readyItem = item
             revealReadyLayer()
         }
 
         private func revealReadyLayer() {
-            guard let slot = attachedSlot, isLayerReady(for: slot.player) else { return }
+            guard isLayerReady(for: videoPlayer) else { return }
             guard singlePlayerView.alpha != 1.0 else { return }
             UIView.animate(withDuration: 0.12, delay: 0, options: [.curveLinear, .beginFromCurrentState]) {
                 self.singlePlayerView.alpha = 1.0
@@ -568,56 +630,21 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
         }
 
-        func attach(slot: FeedPlayerPool.PlayerSlot) {
-            guard singlePlayerView.isHidden == false else { return }
-            applyContentMode()
-
-            let player = slot.player
-            let item = player.currentItem
-            if readyItem !== item { clearReadyState() }
-
-            let alreadyAttached = attachedSlot === slot
-                && singlePlayerView.playerLayer.player === player
-                && observedItem === item
-            if alreadyAttached {
-                if isLayerReady(for: player) {
-                    revealReadyLayer()
-                } else {
-                    armReadyReveal()
-                }
-                return
-            }
-            attachedSlot = slot
-            observePlayerCurrentItem(player)
-            observeItemStatus(item, videoId: currentItem?.video.id)
-            if singlePlayerView.playerLayer.player !== player {
-                singlePlayerView.playerLayer.player = player
-            }
-            if isLayerReady(for: player) {
-                revealReadyLayer()
-            } else {
-                armReadyReveal()
-            }
-        }
-
         func configure(
             item: FeedStreamItem,
             viewModel: FeedViewModel,
             store: FeedStreamStore
         ) {
             if currentItem?.streamId != item.streamId {
-                clearReadyState()
                 playbackRecoveryAttempts = 0
+                stopBgm()
                 stopMotion()
+                detachPlayer()
             }
             currentItem = item
             currentViewModel = viewModel
             currentStore = store
             applyVideoGravityForCurrentItem()
-            if let attached = attachedSlot,
-               attached.currentStreamId != item.streamId {
-                detachPlayer()
-            }
             clearItemObservers()
             isRecoveringPlayback = false
             let streamId = item.streamId
@@ -635,6 +662,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                     self.cellMode = .video(playUrl: playUrl)
                     self.currentSlides = []
                     self.currentBgmUrl = nil
+                    self.stopBgm()
 
                     self.horizontalCollectionView?.isHidden = true
                     self.singlePlayerView.isHidden = false
@@ -648,6 +676,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                     self.cellMode = .gallery(slides: effectiveSlides, bgmUrl: music)
                     self.currentSlides = effectiveSlides
                     self.currentBgmUrl = music
+                    self.videoPlayer.pause()
 
                     let (_, galleryCv) = self.ensureGalleryViews()
                     self.singlePlayerView.isHidden = true
@@ -753,22 +782,15 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         private func applyActive() {
-            guard let item = currentItem else { return }
+            guard currentItem != nil else { return }
             applyContentMode()
 
             switch cellMode {
             case .video(let playUrl):
-                let slot = FeedPlayerPool.shared.activeSlot
-                if !slot.isReusable(streamId: item.streamId, playUrl: playUrl) {
-                    slot.prepare(streamId: item.streamId, playUrl: playUrl)
-                }
-                attach(slot: slot)
-                FeedPlayerPool.shared.ensurePlaying(slot: slot, streamId: item.streamId)
+                playVideo(urlString: playUrl)
 
             case .gallery:
-                FeedPlayerPool.shared.activateGallery(
-                    bgmURL: currentBgmUrl.flatMap(URL.init(string:))
-                )
+                playBgm(urlString: currentBgmUrl)
                 scheduleMotionPlay(at: currentSlideIndex)
 
             case .unconfigured:
@@ -859,11 +881,27 @@ struct VerticalPager: UIViewControllerRepresentable {
         var store: FeedStreamStore
         var viewModel: FeedViewModel
         weak var controller: FeedCollectionViewController?
+        private var resignObserver: NSObjectProtocol?
 
         init(store: FeedStreamStore, viewModel: FeedViewModel) {
             self.store = store
             self.viewModel = viewModel
             super.init()
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.pauseVisiblePlayback()
+                }
+            }
+        }
+
+        deinit {
+            if let resignObserver {
+                NotificationCenter.default.removeObserver(resignObserver)
+            }
         }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -907,9 +945,21 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         private func refreshVisiblePlayback() {
             guard let collectionView = controller?.collectionView else { return }
-            for cell in collectionView.visibleCells.compactMap({ $0 as? FeedVideoCell }) {
+            let cells = collectionView.visibleCells.compactMap { $0 as? FeedVideoCell }
+            for cell in cells where cell.currentItem?.streamId != store.activeStreamId {
+                cell.deactivate()
+            }
+            for cell in cells where cell.currentItem?.streamId == store.activeStreamId {
                 cell.refreshPlayback(store: store)
             }
+        }
+
+        private func pauseVisiblePlayback() {
+            guard let collectionView = controller?.collectionView else { return }
+            for cell in collectionView.visibleCells.compactMap({ $0 as? FeedVideoCell }) {
+                cell.pausePlayback()
+            }
+            AudioSessionLifecycle.deactivateAudioSession()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -932,11 +982,45 @@ struct VerticalPager: UIViewControllerRepresentable {
             let targetId = store.items[index].streamId
             if store.activeStreamId != targetId {
                 store.activeStreamId = targetId
-                FeedPlayerPool.shared.handlePageChanged()
             }
             store.appendNextIfNeeded(near: index)
             refreshVisiblePlayback()
         }
+    }
+}
+
+enum AudioSessionLifecycle {
+    private static var isConfigured = false
+
+    static func activateAudioSession() {
+        #if canImport(AVFAudio)
+        if !isConfigured {
+            do {
+                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+                isConfigured = true
+            } catch {
+                NSLog("[AudioSessionLifecycle] Failed to configure AVAudioSession: %@", error.localizedDescription)
+            }
+        }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            NSLog("[AudioSessionLifecycle] Failed to activate AVAudioSession: %@", error.localizedDescription)
+        }
+        #endif
+    }
+
+    static func deactivateAudioSession() {
+        #if canImport(AVFAudio)
+        do {
+            try AVAudioSession.sharedInstance().setActive(
+                false,
+                options: .notifyOthersOnDeactivation
+            )
+        } catch {
+            NSLog("[AudioSessionLifecycle] Failed to deactivate AVAudioSession: %@", error.localizedDescription)
+        }
+        #endif
     }
 }
 #endif
