@@ -87,7 +87,7 @@ final class FeedViewModel: ObservableObject {
         let task = Task<MediaResolution, Never> {
             do {
                 let content = try await DouyinClient.shared.content(for: id)
-                return .ready(Self.media(from: content, id: id))
+                return .ready(content)
             } catch let failure as DouyinClient.Failure {
                 switch failure {
                 case .notFound:
@@ -105,24 +105,5 @@ final class FeedViewModel: ObservableObject {
             inFlight.removeValue(forKey: id)
         }
         return result
-    }
-
-    private static func media(from content: MediaContent, id: String) -> ResolvedMedia {
-        switch content {
-        case .video(let url):
-            return .video(url: url.absoluteString)
-        case .images(let slides, let music):
-            return .images(
-                music: music?.absoluteString,
-                slides: slides.enumerated().map { index, slide in
-                    GallerySlide(
-                        id: "\(id)_\(index)",
-                        imageUrl: slide.imageUrl.absoluteString,
-                        motionVideoUrl: slide.motionUrl?.absoluteString,
-                        aspectRatio: slide.aspectRatio
-                    )
-                }
-            )
-        }
     }
 }

@@ -1,19 +1,6 @@
 import Foundation
 
 
-enum MediaContent: Equatable {
-    case video(url: URL)
-
-    case images(slides: [ImageSlide], music: URL?)
-}
-
-struct ImageSlide: Equatable {
-    let imageUrl: URL
-    let motionUrl: URL?
-    let aspectRatio: Double?
-}
-
-
 struct DouyinClient {
     enum Failure: Error, Equatable {
         case notFound
@@ -36,10 +23,10 @@ struct DouyinClient {
         self.init(session: URLSession(configuration: Self.makeConfiguration()))
     }
 
-    func content(for awemeId: String) async throws -> MediaContent {
+    func content(for awemeId: String) async throws -> ResolvedMedia {
         let request = try Self.detailRequest(awemeId: awemeId)
         let data = try await fetch(request)
-        return try Self.content(fromDetail: data)
+        return try Self.content(fromDetail: data, awemeId: awemeId)
     }
 
     private func fetch(_ request: URLRequest) async throws -> Data {
@@ -97,7 +84,7 @@ struct DouyinClient {
     }
 
 
-    static func content(fromDetail data: Data) throws -> MediaContent {
+    static func content(fromDetail data: Data, awemeId: String) throws -> ResolvedMedia {
         let envelope: DetailEnvelope
         do {
             envelope = try JSONDecoder().decode(DetailEnvelope.self, from: data)
@@ -107,14 +94,20 @@ struct DouyinClient {
         guard let statusCode = envelope.statusCode else { throw Failure.notFound }
         guard statusCode == 0 else { throw Failure.notFound }
         guard let aweme = envelope.awemeDetail else { throw Failure.notFound }
-        return try media(from: aweme)
+        return try media(from: aweme, awemeId: awemeId)
     }
 
-    private static func media(from aweme: Aweme) throws -> MediaContent {
-        let slides = (aweme.images ?? []).compactMap { slide(from: $0) }
+    private static func media(from aweme: Aweme, awemeId: String) throws -> ResolvedMedia {
+        var slides: [GallerySlide] = []
+        for image in aweme.images ?? [] {
+            guard let slide = gallerySlide(from: image, id: "\(awemeId)_\(slides.count)") else {
+                continue
+            }
+            slides.append(slide)
+        }
         if !slides.isEmpty {
-            let music = aweme.music?.playUrl?.urlList?.first.flatMap { URL(string: $0) }
-            return .images(slides: slides, music: music)
+            let music = aweme.music?.playUrl?.urlList?.first.flatMap { URL(string: $0)?.absoluteString }
+            return .images(music: music, slides: slides)
         }
         if let video = aweme.video, let content = videoContent(video) {
             return content
@@ -122,19 +115,20 @@ struct DouyinClient {
         throw Failure.notFound
     }
 
-    private static func videoContent(_ video: Video) -> MediaContent? {
+    private static func videoContent(_ video: Video) -> ResolvedMedia? {
         guard let url = playURL(of: video) else { return nil }
-        return .video(url: url)
+        return .video(url: url.absoluteString)
     }
 
-    private static func slide(from image: Image) -> ImageSlide? {
+    private static func gallerySlide(from image: Image, id: String) -> GallerySlide? {
         guard let raw = image.urlList?.first, !raw.isEmpty, let url = URL(string: raw) else {
             return nil
         }
-        let motion = image.video?.playAddr?.urlList?.first.flatMap { URL(string: $0) }
-        return ImageSlide(
-            imageUrl: url,
-            motionUrl: motion,
+        let motion = image.video?.playAddr?.urlList?.first.flatMap { URL(string: $0)?.absoluteString }
+        return GallerySlide(
+            id: id,
+            imageUrl: url.absoluteString,
+            motionVideoUrl: motion,
             aspectRatio: aspectRatio(width: image.width, height: image.height)
         )
     }
