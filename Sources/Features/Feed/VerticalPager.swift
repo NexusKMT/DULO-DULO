@@ -859,8 +859,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.playerLayer.player = videoPlayer
             singlePlayerView.alpha = 0.0
             singlePlayerView.onReadyForDisplay = nil
+            clearItemObservers()
             clearReadyState()
-            observeItemStatus(item, videoId: currentItem?.video.id)
         }
 
         private func applyActive() {
