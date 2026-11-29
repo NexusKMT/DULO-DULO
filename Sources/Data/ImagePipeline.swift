@@ -10,7 +10,7 @@ final class ImagePipeline {
     private init() {}
 
 
-    func loadImage(for url: URL) async -> UIImage? {
+    func loadImage(for url: URL, maxPixelSize: CGFloat) async -> UIImage? {
         let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
             let rawData: Data
             do {
@@ -28,13 +28,13 @@ final class ImagePipeline {
                 return nil
             }
 
-            return ImagePipeline.decodeAndDownsample(data: rawData)
+            return ImagePipeline.decodeAndDownsample(data: rawData, maxPixelSize: maxPixelSize)
         }
 
         return await task.value
     }
 
-    nonisolated private static func decodeAndDownsample(data: Data, maxPixelSize: CGFloat = 1920) -> UIImage? {
+    nonisolated private static func decodeAndDownsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceShouldCache: false
         ]

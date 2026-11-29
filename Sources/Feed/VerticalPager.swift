@@ -223,8 +223,13 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentUrl = url
 
             imageLoadTask?.cancel()
+            let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+            let target = max(contentView.bounds.width, contentView.bounds.height)
+            let maxPixelSize = target > 0
+                ? target * scale
+                : max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * scale
             imageLoadTask = Task { @MainActor [weak self] in
-                let img = await ImagePipeline.shared.loadImage(for: url)
+                let img = await ImagePipeline.shared.loadImage(for: url, maxPixelSize: maxPixelSize)
                 if self?.currentUrl == url {
                     self?.coverImageView.image = img
                 }
