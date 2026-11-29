@@ -124,7 +124,7 @@ struct DouyinClient {
     }
 
     private static func videoContent(_ video: Video) -> PlayableMedia? {
-        guard let url = playURL(of: video) else { return nil }
+        guard let url = playURL(of: video, allowsHEVC: FleetDeviceCatalog.allowsHEVC) else { return nil }
         return .video(url: url.absoluteString)
     }
 
@@ -132,7 +132,7 @@ struct DouyinClient {
         guard let raw = image.urlList?.first, !raw.isEmpty, let url = URL(string: raw) else {
             return nil
         }
-        let motion = image.video.flatMap { playURL(of: $0) }?.absoluteString
+        let motion = image.video.flatMap(motionURL)?.absoluteString
         return GallerySlide(
             id: id,
             imageUrl: url.absoluteString,
@@ -146,7 +146,7 @@ struct DouyinClient {
         return Double(width) / Double(height)
     }
 
-    private static func playURL(of video: Video) -> URL? {
+    private static func playURL(of video: Video, allowsHEVC: Bool) -> URL? {
         let renditions: [Rendition] = (video.bitRate ?? []).compactMap { stream -> Rendition? in
             guard let raw = stream.playAddr?.urlList?.first,
                   !raw.isEmpty,
@@ -158,12 +158,17 @@ struct DouyinClient {
                 bitRate: stream.bitRate ?? 0
             )
         }
-        let h264 = renditions.filter { !$0.isH265 }
-        if let best = h264.max(by: { $0.bitRate < $1.bitRate }) { return best.url }
+        let candidates = allowsHEVC ? renditions : renditions.filter { !$0.isH265 }
+        if let best = candidates.max(by: { $0.bitRate < $1.bitRate }) { return best.url }
         if let raw = video.playAddrH264?.urlList?.first, !raw.isEmpty, let url = URL(string: raw) {
             return url
         }
         guard let raw = video.playAddr?.urlList?.first, !raw.isEmpty else { return nil }
+        return URL(string: raw)
+    }
+
+    private static func motionURL(of video: Video) -> URL? {
+        guard let raw = video.playAddrH264?.urlList?.first, !raw.isEmpty else { return nil }
         return URL(string: raw)
     }
 
