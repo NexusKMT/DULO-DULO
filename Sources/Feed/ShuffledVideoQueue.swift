@@ -1,5 +1,3 @@
-/// Each video appears once per round; consecutive rounds never repeat the
-/// boundary video. Port of the Android `ShuffledVideoQueue`.
 final class ShuffledVideoQueue<Random: RandomNumberGenerator> {
     private var videos: [VideoItem]
     private var random: Random
@@ -15,13 +13,9 @@ final class ShuffledVideoQueue<Random: RandomNumberGenerator> {
         self.random = random
     }
 
-    /// Grows the pool without restarting the round. The sharded manifest arrives
-    /// 141 shards at a time, and the first round only needs the first shard.
     func append(_ more: [VideoItem]) {
         guard !more.isEmpty else { return }
         videos.append(contentsOf: more)
-        // Items already scheduled for this round stay where they are; the next
-        // `shuffled()` includes the newcomers.
     }
 
     func next() -> VideoItem {

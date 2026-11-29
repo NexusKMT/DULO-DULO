@@ -20,9 +20,6 @@ final class PlayerLayerContainer: UIView {
         setupLayer()
     }
 
-    /// `resizeAspectFill` draws past its own bounds, so the layer clips itself
-    /// exactly when the fill policy applies. Every other mode stays unclipped to
-    /// keep the current transition behaviour.
     func updateClipping(for gravity: AVLayerVideoGravity) {
         let shouldClip = gravity == .resizeAspectFill
         guard layer.masksToBounds != shouldClip else { return }
@@ -42,7 +39,6 @@ final class PlayerLayerContainer: UIView {
         layer.isOpaque = true
         layer.backgroundColor = UIColor.black.cgColor
         layer.masksToBounds = false
-        // Strip out implicit CALayer animations to prevent 250ms stretch or morph bugs
         playerLayer.actions = [
             "contents": NSNull(),
             "bounds": NSNull(),

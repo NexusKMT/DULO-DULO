@@ -5,10 +5,6 @@ struct FeedStreamItem {
     let video: VideoItem
 }
 
-/// Mutable state shared between the vertical pager (UIKit) and the SwiftUI
-/// pages: the growing stream, which page is active, and scene phase.
-/// Performance Isolation: visibleStreamIds and prewarmStreamId are non-@Published
-/// to prevent 60Hz/120Hz scroll events from invalidating the SwiftUI view graph.
 @MainActor
 final class FeedStreamStore: ObservableObject {
     @Published private(set) var items: [FeedStreamItem] = []
@@ -25,8 +21,6 @@ final class FeedStreamStore: ObservableObject {
         seed()
     }
 
-    /// Pre-seeds a generous buffer (100 items) from the cyclic queue.
-    /// Eliminates all runtime array mutations and UICollectionView insertions during scrolling.
     private func seed() {
         let initialBatch = 100
         for _ in 0..<initialBatch {
@@ -42,13 +36,10 @@ final class FeedStreamStore: ObservableObject {
         }
     }
 
-    /// Grows the queue pool with a later manifest shard. Order inside the current
-    /// round is untouched, so the visible page never shifts.
     func appendVideos(_ videos: [VideoItem]) {
         queue.append(videos)
     }
 
-    /// Extends the stream in generous batches only when approaching the end of the pre-seeded buffer.
     func appendNextIfNeeded(near index: Int) {
         guard index >= items.count - 10 else { return }
         for _ in 0..<30 {

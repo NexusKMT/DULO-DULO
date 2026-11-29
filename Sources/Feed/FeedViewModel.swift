@@ -1,9 +1,6 @@
 import Foundation
 import SwiftUI
 
-/// Feed data and on-demand media resolution. Port of the Android `DuloViewModel`.
-/// No player lives here: every feed page owns its own AVPlayer, so switching
-/// pages is a play/pause between prepared players.
 @MainActor
 final class FeedViewModel: ObservableObject {
     @Published private(set) var videos: [VideoItem] = []
@@ -12,9 +9,6 @@ final class FeedViewModel: ObservableObject {
 
     private let client = MediaClient.shared
 
-    /// One in-flight resolve per id; a force refresh replaces a pending
-    /// request. Identity is tracked by request id because Swift's `Task` is a
-    /// value type with no equality.
     private struct InFlight {
         let requestId: Int
         let task: Task<MediaResolution, Never>
@@ -23,9 +17,6 @@ final class FeedViewModel: ObservableObject {
     private var inFlight: [String: InFlight] = [:]
     private var nextRequestId = 0
 
-    /// Later shards arrive while the user is already swiping. They grow the queue
-    /// pool in place — restarting the stream to add items would jump the page.
-    /// Items that land before the pager exists are held and replayed on assignment.
     var onMoreVideos: (([VideoItem]) -> Void)? {
         didSet {
             guard let onMoreVideos, !pendingShardItems.isEmpty else { return }
@@ -35,14 +26,12 @@ final class FeedViewModel: ObservableObject {
         }
     }
     private var pendingShardItems: [VideoItem] = []
-    /// Shards already merged, so a retry cannot append the same 200 items twice.
     private var mergedShardPaths: Set<String> = []
 
     init() {
         loadFeed()
     }
 
-    /// Loads or retries the video feed from the configured server.
     func loadFeed() {
         if isLoading { return }
         error = nil
@@ -61,13 +50,6 @@ final class FeedViewModel: ObservableObject {
         }
     }
 
-    /// Index + one shard are all the first screen needs; the remaining shards
-    /// stream in behind the user and grow the queue pool in place.
-    ///
-    /// Shards are order-independent 200-item bags, so the launch picks a random
-    /// one to start from: the queue's first round is a different pool every
-    /// launch, and the background stream follows in rotated order purely for
-    /// variety of what merges earliest.
     private func loadShardedFeed() async throws {
         let baseUrl = AppSettings.assetsBaseUrl
         let index = try await client.loadManifestIndex(baseUrl: baseUrl)
@@ -88,7 +70,6 @@ final class FeedViewModel: ObservableObject {
                     if let onMoreVideos = self.onMoreVideos {
                         onMoreVideos(items)
                     } else {
-                        // The pager is still being built; keep the shard for it.
                         self.pendingShardItems.append(contentsOf: items)
                     }
                 }
@@ -96,12 +77,6 @@ final class FeedViewModel: ObservableObject {
         }
     }
 
-    /// Resolves `id` into playable media. Concurrent callers share one request;
-    /// `force` replaces a pending one (used after a CDN failure, when the
-    /// pending answer may carry the same dead URL).
-    ///
-    /// Every call is a fresh mint through the detail wire: the client keeps no
-    /// cache and holds no opinion about how long a signed URL stays valid.
     @discardableResult
     func resolveMedia(id: String, force: Bool = false) async -> MediaResolution {
         if let pending = inFlight[id], !force {
@@ -132,7 +107,6 @@ final class FeedViewModel: ObservableObject {
         return result
     }
 
-    /// Bridges the client-native content into the shape the pager renders.
     private static func media(from content: MediaContent, id: String) -> ResolvedMedia {
         switch content {
         case .video(let url):

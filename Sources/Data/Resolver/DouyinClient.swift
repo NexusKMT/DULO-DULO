@@ -1,53 +1,20 @@
 import Foundation
 
-// The types in this file describe what the *client* needs — media it can play —
-// not what any server used to hand over.
 
-/// Playable content for one Douyin aweme id.
 enum MediaContent: Equatable {
     case video(url: URL)
 
-    /// A 图文 post. `slides` is never empty; `music` is the background track that
-    /// loops while the slides show.
     case images(slides: [ImageSlide], music: URL?)
 }
 
-/// One slide of an image post. Live Photos carry a `motionUrl` the slide loops as
-/// video instead of showing the still.
 struct ImageSlide: Equatable {
     let imageUrl: URL
     let motionUrl: URL?
-    /// The slide's own `width / height`, exact. `nil` when upstream omitted the
-    /// dimensions — the caller then fits the slide instead of guessing.
     let aspectRatio: Double?
 }
 
-/// How long a freshly minted CDN URL stays valid is Douyin's business: the
-/// signed families rotate (some declare `x-expires`, some sign into the path
-/// and declare nothing), and the client never reads the difference. Every
-/// resolve is a fresh mint; a URL that dies mid-play is re-resolved by the
-/// caller's failure path.
 
-/// Resolves one Douyin aweme id into playable content, in-app.
-///
-/// One wire: the nec-fronted detail route. The app speaks plain HTTP to Caddy
-/// on the LAN (`/detail/{id}`); the douyin-facing consumer shape — path, query,
-/// UA, and the `open.douyin.com` Origin/Referer pair the Argus gate actually
-/// checks — lives in `/etc/caddy/sites/dulo` on nec, so a profile change is a
-/// Caddyfile edit, never an app release.
-///
-/// Why not the app feed that preceded it (measured 2026-11-28): the feed
-/// assembles a recommendation list per call — 2.6–3.3 s server-side, ~5% of
-/// requested ids simply not in the response, and a single 540p H.265 gear. The
-/// detail lookup is exact (661 ms server-side), carries a full rendition
-/// ladder with H.264, and serves 图文 with music.
-///
-/// Nothing is cached here: every call mints fresh, expiring CDN URLs, which is
-/// what the deleted server did on the app's behalf.
 struct DouyinClient {
-    /// Why a resolve produced no content. Kept this small on purpose: a caller
-    /// either skips the post (`.notFound`) or fails the page until an explicit
-    /// re-resolve (everything else).
     enum Failure: Error, Equatable {
         case notFound
         case network
@@ -57,9 +24,6 @@ struct DouyinClient {
 
     static let shared = DouyinClient()
 
-    /// 12 s: the fronted wire answers in well under a second warm; the budget
-    /// covers one cold upstream handshake without hanging a page on a dead LAN
-    /// box forever.
     static let requestTimeout: TimeInterval = 12
 
     let session: URLSession
@@ -72,14 +36,7 @@ struct DouyinClient {
         self.init(session: URLSession(configuration: Self.makeConfiguration()))
     }
 
-    /// Resolves `awemeId` into playable content.
-    ///
-    /// - Throws: `Failure` for any outcome that is not content. A cancelled task
-    ///   surfaces as `CancellationError` rather than `.network`, so a caller can
-    ///   tell "the page scrolled away" from "the wire is unreachable".
     func content(for awemeId: String) async throws -> MediaContent {
-        // One request on one wire. No fallback chain to hide behind: a miss
-        // here is a real miss, and Cancellation propagates untouched.
         let request = try Self.detailRequest(awemeId: awemeId)
         let data = try await fetch(request)
         return try Self.content(fromDetail: data)
@@ -106,16 +63,9 @@ struct DouyinClient {
         return data
     }
 
-    // MARK: - Request shape
-    //
-    // Internal, not private: `DouyinClientTests` asserts the exact LAN shape
-    // here. The upstream shape is Caddy's to own — see the wire notes below.
 
     static func detailRequest(awemeId: String) throws -> URLRequest {
         guard isPlausible(awemeId: awemeId) else { throw Failure.notFound }
-        // A plain LAN GET: the douyin-facing shape (path, query, UA, and the
-        // open.douyin.com Origin/Referer the Argus gate switches on) is pinned
-        // in nec's Caddyfile, so the app cannot get it wrong or drift it.
         guard var components = URLComponents(string: AppSettings.assetsBaseUrl) else {
             throw Failure.malformed
         }
@@ -132,15 +82,11 @@ struct DouyinClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = requestTimeout
         configuration.timeoutIntervalForResource = requestTimeout * 2
-        // The wire is the LAN route; the douyin-facing identity is Caddy's.
-        // Cookie-less and cache-less still: signed URLs expire, and every
-        // resolve is a fresh mint.
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // There is no local-network prompt on this path: fail fast when offline.
         configuration.waitsForConnectivity = false
         configuration.httpMaximumConnectionsPerHost = 4
         return configuration
@@ -150,13 +96,7 @@ struct DouyinClient {
         !awemeId.isEmpty && awemeId.allSatisfy { $0.isASCII && ($0.isNumber || $0.isLetter) }
     }
 
-    // MARK: - Decoding
-    //
-    // Internal, not private: these are the pure seams `DouyinClientTests` drives
-    // with fixture bodies. The DTOs they decode stay private to this file.
 
-    /// Maps a `/aweme/v1/web/aweme/detail/` body — as the fronted route relays
-    /// it — onto content.
     static func content(fromDetail data: Data) throws -> MediaContent {
         let envelope: DetailEnvelope
         do {
@@ -164,8 +104,6 @@ struct DouyinClient {
         } catch {
             throw Failure.malformed
         }
-        // A 200 whose body has no `status_code` is Douyin's soft block: the
-        // identity is burnt, the aweme is not gone. Nothing usable in the body.
         guard let statusCode = envelope.statusCode else { throw Failure.notFound }
         guard statusCode == 0 else { throw Failure.notFound }
         guard let aweme = envelope.awemeDetail else { throw Failure.notFound }
@@ -173,8 +111,6 @@ struct DouyinClient {
     }
 
     private static func media(from aweme: Aweme) throws -> MediaContent {
-        // An image post sometimes carries a `video` block (the rendered track);
-        // images win, exactly like the post's own player does.
         let slides = (aweme.images ?? []).compactMap { slide(from: $0) }
         if !slides.isEmpty {
             let music = aweme.music?.playUrl?.urlList?.first.flatMap { URL(string: $0) }
@@ -203,20 +139,11 @@ struct DouyinClient {
         )
     }
 
-    /// A slide's own geometry from its real pixel size. Exact, not quantized: the
-    /// one decision the app makes from it is fit-vs-fill at ratio 1.
     private static func aspectRatio(width: Int?, height: Int?) -> Double? {
         guard let width, let height, width > 0, height > 0 else { return nil }
         return Double(width) / Double(height)
     }
 
-    /// Highest-bitrate **H.264** rendition, then `play_addr_h264`, then `play_addr`.
-    ///
-    /// Never an H.265 URL. Every payload inspected in production (39/39) exposes an
-    /// H.265-only `bit_rate` list, so "sort H.265 last" silently handed HEVC to a
-    /// fleet whose hardware policy is H.264; the post then failed to play and the
-    /// pager re-resolved it forever. `play_addr_h264` was there the whole time and
-    /// was never read.
     private static func playURL(of video: Video) -> URL? {
         let renditions: [Rendition] = (video.bitRate ?? []).compactMap { stream -> Rendition? in
             guard let raw = stream.playAddr?.urlList?.first,
@@ -238,8 +165,6 @@ struct DouyinClient {
         return URL(string: raw)
     }
 
-    /// Douyin flags H.265 in the bitrate record, but not always: the rendition's
-    /// own URL and gear name carry it too (`bytevc1` is Douyin's H.265 name).
     private static func looksLikeH265(url: String, gearName: String?) -> Bool {
         let haystack = (url + " " + (gearName ?? "")).lowercased()
         return haystack.contains("h265") || haystack.contains("hvc1") || haystack.contains("bytevc1")
@@ -252,10 +177,6 @@ struct DouyinClient {
     }
 }
 
-// MARK: - Wire format (private to this file)
-//
-// Every field Douyin may omit, renumber or return as a string is read leniently:
-// one unexpected field type must not turn a resolvable post into `.malformed`.
 
 private struct DetailEnvelope: Decodable {
     let statusCode: Int?
@@ -293,8 +214,6 @@ private struct Aweme: Decodable {
 private struct Video: Decodable {
     let bitRate: [BitRate]?
     let playAddr: URLList?
-    /// H.264 address. Present on every payload inspected, including the ones whose
-    /// `bit_rate` list is H.265-only.
     let playAddrH264: URLList?
 
     init(from decoder: Decoder) throws {
@@ -337,7 +256,6 @@ private struct Image: Decodable {
     let urlList: [String]?
     let width: Int?
     let height: Int?
-    /// Present on Live Photos: the motion clip the slide loops.
     let video: Video?
 
     init(from decoder: Decoder) throws {
@@ -367,8 +285,6 @@ private struct Music: Decodable {
     }
 }
 
-/// The `{ "url_list": [...] }` shape every CDN reference uses — play
-/// addresses, music, slide images.
 private struct URLList: Decodable {
     let urlList: [String]?
 
@@ -397,7 +313,6 @@ private extension KeyedDecodingContainer {
         return nil
     }
 
-    /// `is_h265` arrives as `true`, as `1`, and (sometimes) as `"1"`.
     func lenientBool(_ key: Key) -> Bool? {
         if let value = try? decode(Bool.self, forKey: key) { return value }
         if let value = try? decode(Int.self, forKey: key) { return value != 0 }
@@ -407,7 +322,6 @@ private extension KeyedDecodingContainer {
         return nil
     }
 
-    /// `aweme_id` is a string in the web payload and a number in some mirrors.
     func lenientString(_ key: Key) -> String? {
         if let value = try? decode(String.self, forKey: key) { return value }
         if let value = try? decode(Int64.self, forKey: key) { return String(value) }
@@ -418,31 +332,3 @@ private extension KeyedDecodingContainer {
         try? decode([String].self, forKey: key)
     }
 }
-
-// MARK: - The wire, end to end
-//
-// App side (this file): a plain GET to `{assetsBase}/detail/{aweme_id}` on the
-// LAN. No douyin headers, no query building, nothing to get wrong.
-//
-// Server side (/etc/caddy/sites/dulo, on nec): `/detail/{id}` rewrites to
-// `www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id={id}&aid=6383` and pins
-// the upstream headers — a current desktop Chrome UA plus
-// `Origin/Referer: https://open.douyin.com`.
-//
-// Why that pair is load-bearing (isolated 2026-11-28, same egress, same
-// cookies): the Argus gate on the detail endpoint switches on the
-// Origin/Referer — not on parameters, not on cookies. `open.douyin.com` selects
-// the open-platform consumer profile, which Douyin serves anonymously because
-// third-party embeds cannot mint UIFIDs. The web-client profile (`www.douyin.com`
-// or no Origin) demands the uifid + signature stack and answers
-// `403 Uifid Not Found` / `403 Sign Invalid`. Fat parameters and a ttwid cookie
-// both ride along fine behind the open Origin; the "parameter set trips the
-// gate" story that once deleted this whole path was a misattribution.
-//
-// Failure ladder the app can see: `.http` — Caddy could not reach douyin
-// (502/504); `.notFound` with a 200 and a `status_code != 0` — douyin's own
-// "no such aweme" (sc=5 on garbage ids); `.notFound` with a 200 and no
-// `status_code` at all — the soft block, i.e. the profile is being tightened;
-// `.malformed` — not JSON. If the slim profile dies, the fix is a Caddyfile
-// edit (swap the consumer profile, attach the browser-minted uifid, or add a
-// feed route server-side) — never an app release.

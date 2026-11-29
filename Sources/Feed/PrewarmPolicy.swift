@@ -1,19 +1,11 @@
-/// Which neighbour the pager should keep prepared.
 enum PrewarmDirection: String, Equatable {
     case next
     case previous
 }
 
-/// Pure hysteresis policy for the prewarm target. The pager is anchored on a
-/// settled page; the target only flips after the user has moved a meaningful
-/// fraction of a page in the opposite direction. A micro-drag around the
-/// rest point therefore cannot alternate between N-1 and N+1.
 enum PrewarmPolicy {
-    /// Fractions of a page. 0.25 on a 6s Plus is roughly 184 pt.
     static let enterThreshold: Double = 0.25
 
-    /// Returns the direction that should stay prepared after moving
-    /// `deltaPages` from the anchor page (negative = toward the previous page).
     static func direction(
         current: PrewarmDirection,
         deltaPages: Double
@@ -26,7 +18,6 @@ enum PrewarmPolicy {
         }
     }
 
-    /// The neighbour index for the anchor, or nil at the ends of the feed.
     static func targetIndex(
         anchor: Int,
         direction: PrewarmDirection,
@@ -38,8 +29,6 @@ enum PrewarmPolicy {
     }
 }
 
-/// The role a visible cell should currently have. Applying the same role twice
-/// must be a no-op so scroll callbacks cannot thrash the player pool.
 enum CellRole: Equatable {
     case active
     case prewarm

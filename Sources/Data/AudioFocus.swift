@@ -1,16 +1,11 @@
 import Foundation
 
-/// The one audible owner at a time. Video slots and gallery BGM are both
-/// represented here so lifecycle events never need to guess from two
-/// independent "current" properties.
 enum AudioOwner: Equatable {
     case idle
     case video(streamId: Int64)
     case gallery(streamId: Int64, bgmURL: URL?)
 }
 
-/// Reasons why the current owner is not playing. A set is required because
-/// scene, interruption, route, and user intent can overlap.
 enum AudioPauseReason: Hashable {
     case sceneInactive
     case interruption
@@ -57,8 +52,6 @@ enum AudioFocusEffect: Equatable {
     case stopBGM
 }
 
-/// Pure audio policy. All play/pause/stop decisions are made here; the player
-/// pool only executes the returned effects.
 enum AudioFocusReducer {
     static func reduce(
         state: inout AudioFocusState,
@@ -80,11 +73,6 @@ enum AudioFocusReducer {
             return effects
 
         case .pageChanged:
-            // Paging is new playback intent in the zero-UI feed. Revoke the previous owner before the new cell has
-            // resolved its media, so a slow resolve can never leave old BGM
-            // playing into the next page. Clearing sticky system reasons here
-            // is what lets a swipe recover from a headphone disconnect or an
-            // interruption that ended without `.shouldResume`.
             state.owner = .idle
             state.pauseReasons.remove(.interruption)
             state.pauseReasons.remove(.routeChange)
@@ -107,27 +95,17 @@ enum AudioFocusReducer {
                 state.pauseReasons.remove(.interruption)
                 return reconcile(state)
             }
-            // The system recommends against resuming. Keep the reason until
-            // a user-intent event (page changed, foreground return, explicit
-            // play, or the audio route coming back).
             return pauseEffects(for: state.owner) + [.deactivateSession]
 
         case .routeLost:
-            // Apple HIG: losing headphones/Bluetooth must pause immediately.
-            // The sticky reason is cleared by a page change, foreground
-            // return, route return, or explicit play.
             state.pauseReasons.insert(.routeChange)
             return pauseEffects(for: state.owner) + [.deactivateSession]
 
         case .routeAvailable:
-            // Reconnecting headphones/Bluetooth is user intent for the route
-            // only; a user pause or an active interruption must still win.
             state.pauseReasons.remove(.routeChange)
             return reconcile(state)
 
         case .foregroundEntered:
-            // Returning from the background is explicit user intent.
-            // `.sceneInactive` is cleared by the following sceneActive event.
             state.pauseReasons.remove(.interruption)
             state.pauseReasons.remove(.routeChange)
             return reconcile(state)

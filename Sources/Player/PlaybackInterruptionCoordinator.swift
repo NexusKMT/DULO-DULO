@@ -6,9 +6,6 @@ import AVFAudio
 import UIKit
 #endif
 
-/// Translates app/audio-session notifications into events for the single audio
-/// focus reducer. It keeps no independent pause truth of its own; all decisions
-/// live in `AudioFocusState` inside `FeedPlayerPool`.
 @MainActor
 final class PlaybackInterruptionCoordinator {
     static let shared = PlaybackInterruptionCoordinator()
@@ -17,7 +14,6 @@ final class PlaybackInterruptionCoordinator {
         setupObservers()
     }
 
-    // MARK: - Lifecycle & Hardware Notification Observers
 
     private func setupObservers() {
         #if canImport(UIKit)
@@ -41,10 +37,6 @@ final class PlaybackInterruptionCoordinator {
             }
         }
 
-        // `willEnterForeground` only fires on a real background -> foreground
-        // transition, not when Control Center or a notification banner merely
-        // deactivates the app. That makes it usable as explicit user intent
-        // without resurrecting audio just because an overlay was dismissed.
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil,
@@ -79,7 +71,6 @@ final class PlaybackInterruptionCoordinator {
         #endif
     }
 
-    // MARK: - Interruption Handlers
 
     func handleAppResignActive() {
         FeedPlayerPool.shared.handleAppResignActive()
@@ -90,8 +81,6 @@ final class PlaybackInterruptionCoordinator {
     }
 
     func handleAppBecomeActive() {
-        // sceneActive clears only the scene reason. Sticky interruption and
-        // route reasons are cleared by willEnterForeground or a page change.
         FeedPlayerPool.shared.handleAppBecomeActive()
     }
 
@@ -109,8 +98,6 @@ final class PlaybackInterruptionCoordinator {
             reason: reasonValue,
             options: optionsValue
         ) else {
-            // Most commonly `.appWasSuspended`: the system can deliver this
-            // without a matching `.ended`, so it must not become sticky state.
             return
         }
 
@@ -135,7 +122,6 @@ final class PlaybackInterruptionCoordinator {
 
         switch event {
         case .routeLost:
-            // Apple HIG: losing headphones/Bluetooth must pause immediately.
             FeedPlayerPool.shared.handleAudioRouteLost()
 
         case .routeAvailable:

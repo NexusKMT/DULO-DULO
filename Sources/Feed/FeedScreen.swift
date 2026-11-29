@@ -4,7 +4,6 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Portrait, zero-UI vertical video feed. Port of the Android `FeedScreen`.
 @MainActor
 struct FeedScreen: View {
     @ObservedObject var viewModel: FeedViewModel
@@ -28,8 +27,6 @@ struct FeedScreen: View {
             if store == nil && !viewModel.videos.isEmpty {
                 let created = FeedStreamStore(videos: viewModel.videos)
                 store = created
-                // Shards land after the first page is already playing; hand them
-                // to the live queue instead of rebuilding the stream.
                 viewModel.onMoreVideos = { [weak created] items in
                     created?.appendVideos(items)
                 }
@@ -51,9 +48,6 @@ struct FeedScreen: View {
         }
     }
 
-    /// Manages the display idle timer for immersive full-screen browsing (Douyin/TikTok style).
-    /// Keeps display awake while actively viewing feed content in foreground; immediately
-    /// releases idle timer assertion upon backgrounding or leaving feed.
     private func updateIdleTimer(phase: ScenePhase) {
         #if canImport(UIKit)
         let shouldKeepAwake = (phase == .active) && !viewModel.videos.isEmpty
@@ -63,7 +57,6 @@ struct FeedScreen: View {
         #endif
     }
 
-    /// Empty/error state, mirroring the Android feed's retry surface.
     private var statusOverlay: some View {
         VStack(spacing: 16) {
             Text(viewModel.error ?? "未检测到局域网视频")

@@ -1,14 +1,10 @@
 import Foundation
 
-/// Any failure whose message is worth showing to the user verbatim.
 struct MediaException: Error {
     let message: String
     init(_ message: String) { self.message = message }
 }
 
-/// Reads the media manifest from the configured HTTP
-/// server. One shared URLSession for the process: Dulo has exactly one
-/// destination (the manifest server).
 struct MediaClient {
     static let shared = MediaClient()
 
@@ -16,21 +12,15 @@ struct MediaClient {
 
     init() {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 20 // OkHttp read timeout.
+        config.timeoutIntervalForRequest = 20
         config.httpMaximumConnectionsPerHost = 10
         config.httpShouldSetCookies = false
-        // First launch may present the local-network permission alert. Without
-        // this, the request is denied immediately and the feed never loads
-        // until the user taps Retry.
         config.waitsForConnectivity = true
         config.timeoutIntervalForResource = 60
         self.session = URLSession(configuration: config)
     }
 
-    // MARK: - Sharded manifest
 
-    /// Fetches `manifest.index.json`. Deliberately not cached: 7 KB revalidated on
-    /// every launch is cheaper than reasoning about a stale table of contents.
     func loadManifestIndex(baseUrl: String) async throws -> ManifestIndex {
         let base = try Self.serverBase(baseUrl)
         let url = base.appendingPathComponent("manifest.index.json")
@@ -45,7 +35,6 @@ struct MediaClient {
         return index
     }
 
-    /// Fetches one shard and returns its items in manifest order.
     func loadShard(_ shard: ShardRef, baseUrl: String) async throws -> [VideoItem] {
         let base = try Self.serverBase(baseUrl)
         let url = base.appendingPathComponent(shard.p)
@@ -59,8 +48,6 @@ struct MediaClient {
         return shard.items.map { VideoItem(id: $0.id, title: $0.title, aspectRatio: $0.ar) }
     }
 
-    /// Parses `baseUrl` into a valid http(s) URL without trailing slash,
-    /// mirroring OkHttp's `toHttpUrlOrNull`.
     private static func serverBase(_ baseUrl: String) throws -> URL {
         let trimmed = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var base = URL(string: trimmed),

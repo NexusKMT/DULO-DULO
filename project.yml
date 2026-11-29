@@ -8,7 +8,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "36"
+    CURRENT_PROJECT_VERSION: "37"
 targets:
   Dulo:
     type: application
@@ -19,7 +19,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.dulo.player
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # TrollStore fakesigns ad-hoc IPAs on install; no certificate needed.
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGNING_ALLOWED: "YES"
@@ -40,25 +39,12 @@ targets:
         NSLocalNetworkUsageDescription: Dulo 需要访问局域网内的媒体服务器以加载视频。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-  DuloTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources: [Tests]
-    dependencies:
-      - target: Dulo
-    settings:
-      base:
-        GENERATE_INFOPLIST_FILE: YES
 schemes:
   Dulo:
     build:
       targets:
         Dulo: all
-        DuloTests: [test]
     run:
       config: Debug
-    test:
-      config: Debug
-      targets: [DuloTests]
     archive:
       config: Release

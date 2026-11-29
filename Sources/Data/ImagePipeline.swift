@@ -3,7 +3,6 @@ import Foundation
 import UIKit
 import ImageIO
 
-/// Production-grade asynchronous semaphore for Swift Concurrency task limiting.
 actor AsyncSemaphore {
     private var permits: Int
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -30,18 +29,10 @@ actor AsyncSemaphore {
     }
 }
 
-/// High-performance image pipeline optimized for low-spec iOS devices (Apple A9 / 2GB RAM).
-/// Tier 1: 60 MB `NSCache` of decoded images (main-actor only).
-/// Tier 2: Network fetch + ImageIO downsampling on a detached task.
-///
-/// All disk I/O and ImageIO work runs off the main actor. Earlier versions
-/// created an unstructured `Task` from this `@MainActor` class, which inherited
-/// main-actor isolation and blocked scrolling on every cache miss.
 @MainActor
 final class ImagePipeline {
     static let shared = ImagePipeline()
 
-    // L1 memory cache (60 MB / 30 images, purges on memory pressure)
     private let memoryCache: NSCache<NSURL, UIImage> = {
         let cache = NSCache<NSURL, UIImage>()
         cache.totalCostLimit = 60 * 1024 * 1024
@@ -49,7 +40,6 @@ final class ImagePipeline {
         return cache
     }()
 
-    // A9 dual-core concurrency limiter for ImageIO decode work.
     private static let decodeSemaphore = AsyncSemaphore(value: 2)
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
 
@@ -63,16 +53,12 @@ final class ImagePipeline {
         }
     }
 
-    // MARK: - Synchronous RAM Probe
 
-    /// Synchronously retrieves a decoded image from RAM if available.
     func cachedImage(for url: URL) -> UIImage? {
         memoryCache.object(forKey: url as NSURL)
     }
 
-    // MARK: - Multi-Tier Loading Pipeline
 
-    /// Retrieves an image: L1 RAM -> network fetch -> downsampled decode.
     func loadImage(for url: URL) async -> UIImage? {
         if let cached = cachedImage(for: url) {
             return cached
@@ -104,7 +90,6 @@ final class ImagePipeline {
                 Task { await ImagePipeline.decodeSemaphore.signal() }
             }
 
-            // ImageIO DCT downsampling: 1920 px max for the 6s Plus panel.
             return ImagePipeline.decodeAndDownsample(data: rawData)
         }
 
@@ -120,7 +105,6 @@ final class ImagePipeline {
         return image
     }
 
-    /// Prefetches images with utility priority.
     func prefetch(urls: [URL]) {
         for url in urls {
             guard cachedImage(for: url) == nil, inFlight[url] == nil else { continue }
@@ -130,7 +114,6 @@ final class ImagePipeline {
         }
     }
 
-    /// Decodes and downsamples image data using ImageIO. Safe to call off-main.
     nonisolated private static func decodeAndDownsample(data: Data, maxPixelSize: CGFloat = 1920) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceShouldCache: false

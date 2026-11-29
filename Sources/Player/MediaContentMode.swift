@@ -4,18 +4,10 @@ import AVFoundation
 import UIKit
 #endif
 
-/// How one piece of media should occupy the feed canvas.
-///
-/// Portrait items fill (edges are cropped, accepted); landscape and square
-/// items keep their full frame and letterbox.
-/// Every surface that draws media — video layer, gallery still, live-photo
-/// motion layer — must resolve to the *same* mode for the same item, otherwise
-/// the cross-fade between the still and the motion layer jumps.
 enum MediaContentMode: Equatable {
     case fill
     case fit
 
-    /// `aspectRatio` is `width / height`; nil or non-positive falls back to fit.
     static func resolve(aspectRatio: Double?) -> MediaContentMode {
         guard let aspectRatio, aspectRatio.isFinite, aspectRatio > 0 else {
             return .fit
@@ -27,8 +19,6 @@ enum MediaContentMode: Equatable {
         self == .fill ? .resizeAspectFill : .resizeAspect
     }
 
-    /// `fill` draws past the view's bounds, so every host view must clip exactly
-    /// when the mode is `fill`.
     var clipsContent: Bool { self == .fill }
 
     #if canImport(UIKit)

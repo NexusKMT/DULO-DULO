@@ -1,10 +1,4 @@
-/// Pure mapping from the raw values carried in `AVAudioSession` notifications
-/// into audio-focus events. Keeping this free of AVFoundation lets the policy
-/// be compiled and tested with CommandLineTools, and keeps the notification
-/// observer free of branching policy.
 enum AudioSessionEventMapper {
-    // Apple's public raw values. Kept here instead of importing AVFAudio so
-    // this file is part of DuloCore on macOS as well.
     static let interruptionTypeEnded: UInt = 0
     static let interruptionTypeBegan: UInt = 1
     static let interruptionOptionShouldResume: UInt = 1
@@ -12,9 +6,6 @@ enum AudioSessionEventMapper {
     static let routeReasonNewDeviceAvailable: UInt = 1
     static let routeReasonOldDeviceUnavailable: UInt = 2
 
-    /// Maps an interruption notification. A `.began` caused by app suspension
-    /// is ignored: the system may deliver it without a matching `.ended`, and
-    /// treating it as a real interruption would leave the zero-UI feed stuck.
     static func interruptionEvent(
         type: UInt,
         reason: UInt?,
@@ -35,8 +26,6 @@ enum AudioSessionEventMapper {
         }
     }
 
-    /// Only device arrival/removal changes the user's audio intent. Category
-    /// and configuration changes are not playback-intent events.
     static func routeChangeEvent(reason: UInt) -> AudioFocusEvent? {
         switch reason {
         case routeReasonNewDeviceAvailable:

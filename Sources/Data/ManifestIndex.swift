@@ -1,8 +1,3 @@
-/// `GET /manifest.index.json` — the sharded feed's table of contents.
-///
-/// The single `manifest.json` is 6.8 MB / 28,287 items and had to be decoded
-/// before the first page could resolve. The index is ~7 KB and every shard it
-/// points at is ~44 KB, so a cold launch decodes 200 items instead of 28,287.
 struct ManifestIndex: Decodable {
     let schemaVersion: Int
     let shardSize: Int
@@ -13,17 +8,13 @@ struct ManifestIndex: Decodable {
 }
 
 struct ShardRef: Decodable {
-    /// Path relative to the server root, e.g. `s/388d50f6/00000.json`.
     let p: String
-    /// Items in this shard; the last one is the only one allowed to be short.
     let n: Int
 }
 
-/// One entry of a shard: the identity the feed plays, nothing else.
 struct ManifestItem: Decodable {
     let title: String
     let id: String
-    /// width / height, written by `build_shards.py`; nil for 图文 and older catalogs.
     let ar: Double?
 
     init(from decoder: Decoder) throws {
@@ -36,7 +27,6 @@ struct ManifestItem: Decodable {
     private enum CodingKeys: String, CodingKey { case title, id, ar }
 }
 
-/// `GET /s/<build>/00000.json`.
 struct ManifestShard: Decodable {
     let items: [ManifestItem]
 }

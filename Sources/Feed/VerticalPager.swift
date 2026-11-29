@@ -5,12 +5,6 @@ import UIKit
 import AVFoundation
 import QuartzCore
 
-/// Vertical full-page pager (TikTok/Douyin architecture) backed by UICollectionView with paging.
-/// Unifies Vertical Video Stream and Horizontal Live Photo / Image Gallery with 100% conceptual integrity:
-/// 1. Pure UIKit without UIHostingController or Auto Layout on the scrolling hot-path (Hitch Ratio < 1.0 ms/s).
-/// 2. Multi-Modal Decoders Hub (FeedPlayerPool): strictly $\le 2$ VideoToolbox hardware decoders at any instant.
-/// 3. Orthogonal gesture arbitration via HorizontalPagingCollectionView (zero conflict between vertical & horizontal swipes).
-/// 4. Live Photo 50ms momentum debounce + 0ms RAM L1 slide pinning + seamless BGM audio continuity.
 @MainActor
 struct VerticalPager: UIViewControllerRepresentable {
     @ObservedObject var store: FeedStreamStore
@@ -37,7 +31,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         controller.update(itemCount: store.items.count)
     }
 
-    // MARK: - Controller
 
     final class FeedCollectionViewController: UIViewController {
         override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
@@ -99,7 +92,6 @@ struct VerticalPager: UIViewControllerRepresentable {
 
     }
 
-    // MARK: - Orthogonal Gesture Pager
 
     final class HorizontalPagingCollectionView: UICollectionView {
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -107,14 +99,10 @@ struct VerticalPager: UIViewControllerRepresentable {
                 return super.gestureRecognizerShouldBegin(gestureRecognizer)
             }
             let velocity = self.panGestureRecognizer.velocity(in: self)
-            // Mathematical Gesture Disambiguation:
-            // Intercepts touch ONLY when horizontal velocity strictly exceeds vertical velocity by 1.2x.
-            // Yields 100% to outer vertical feed when dragging vertically, with 0ms gesture delay.
             return abs(velocity.x) > (abs(velocity.y) * 1.2)
         }
     }
 
-    // MARK: - Gallery Slide Cell (Tier 0 Image + Tier 1 Live Photo Motion)
 
     final class GallerySlideCell: UICollectionViewCell {
         static let reuseId = "GallerySlideCell"
@@ -123,8 +111,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         let motionPlayerView = PlayerLayerContainer()
         private var currentUrl: URL?
         private var imageLoadTask: Task<Void, Never>?
-        /// Item the motion layer has confirmed rendered. Same identity rule as the
-        /// single-video layer: the bare `isReadyForDisplay` flag is not item-scoped.
         private var motionReadyItem: AVPlayerItem?
 
         override init(frame: CGRect) {
@@ -144,9 +130,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             contentView.isOpaque = true
 
             coverImageView.backgroundColor = .black
-            // Neutral `.fit` geometry only until `applyContentMode(_:)` runs: the
-            // real mode comes from the owning item's `ar` and is applied before
-            // any pixel of this slide is shown.
             coverImageView.contentMode = MediaContentMode.fit.imageContentMode
             coverImageView.clipsToBounds = MediaContentMode.fit.clipsContent
             contentView.addSubview(coverImageView)
@@ -172,24 +155,15 @@ struct VerticalPager: UIViewControllerRepresentable {
             imageLoadTask = nil
             currentUrl = nil
             coverImageView.image = nil
-            // Drop the previous item's fill/fit state so nothing can be inherited
-            // by the next slide that reuses this cell.
             coverImageView.contentMode = MediaContentMode.fit.imageContentMode
             coverImageView.clipsToBounds = MediaContentMode.fit.clipsContent
             detachMotion()
         }
 
-        /// One mode for both surfaces of this slide: the still cover and the Live
-        /// Photo motion layer. The owner passes the mode resolved from the slide's
-        /// own `ar` (`VerticalPager.contentMode(for:)`), falling back to the post's
-        /// mode only when the slide has no geometry.
-        /// Must run before the cover image is assigned: the image then appears
-        /// already fill/fit instead of re-laying out under the motion layer.
         func applyContentMode(_ mode: MediaContentMode) {
             let gravity = mode.videoGravity
             coverImageView.contentMode = mode.imageContentMode
             coverImageView.clipsToBounds = mode.clipsContent
-            // `resizeAspectFill` paints past the layer bounds: clip exactly then.
             motionPlayerView.updateClipping(for: gravity)
             let layer = motionPlayerView.playerLayer
             guard layer.videoGravity != gravity else { return }
@@ -203,25 +177,19 @@ struct VerticalPager: UIViewControllerRepresentable {
             motionPlayerView.playerLayer.player = nil
             motionPlayerView.alpha = 0.0
             motionPlayerView.onReadyForDisplay = nil
-            // Detach path: readiness is item-bound, drop the token with the layer.
             motionReadyItem = nil
         }
 
-        /// `true` only when the layer flag refers to the item we bound readiness
-        /// to; right after a swap it can still be the previous item's `true`.
         private func isMotionReady(for player: AVPlayer) -> Bool {
             guard let motionReadyItem, player.currentItem === motionReadyItem else { return false }
             return motionPlayerView.playerLayer.isReadyForDisplay
         }
 
         func attachMotion(slot: FeedPlayerPool.PlayerSlot, mode: MediaContentMode) {
-            // Re-assert geometry on every (re)attach: a sticky-prewarm slot can
-            // take over a layer that still carries the previous item's gravity.
             applyContentMode(mode)
             let player = slot.player
             if motionPlayerView.playerLayer.player !== player {
                 motionPlayerView.playerLayer.player = player
-                // New player: whatever the flag says belongs to the old one.
                 motionReadyItem = nil
             }
             if motionReadyItem !== player.currentItem {
@@ -237,9 +205,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
         }
 
-        /// Binds the layer's ready event to the item the player holds right now,
-        /// then fades the motion layer in. The cover underneath stays authoritative
-        /// until this point, so a stale `true` can never expose the prior frame.
         private func markMotionReadyFromLayerCallback() {
             guard let player = motionPlayerView.playerLayer.player,
                   motionPlayerView.playerLayer.isReadyForDisplay,
@@ -251,13 +216,10 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func configure(slide: GallerySlide, mode: MediaContentMode) {
-            // Geometry first, pixels second: the cover must never be shown in the
-            // previous slide's fill/fit state and then jump.
             applyContentMode(mode)
             guard let url = URL(string: slide.imageUrl) else { return }
             currentUrl = url
 
-            // Synchronous 0ms RAM probe
             if let cached = ImagePipeline.shared.cachedImage(for: url) {
                 coverImageView.image = cached
                 return
@@ -273,19 +235,15 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
     }
 
-    // MARK: - Unified Multi-Modal Feed Cell
 
     final class FeedVideoCell: UICollectionViewCell, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching {
         static let reuseId = "FeedVideoCell"
 
-        // Single video mode views
         let singlePlayerView = PlayerLayerContainer()
 
-        // Gallery mode views (lazily created on demand for image gallery posts)
         private var horizontalLayout: UICollectionViewFlowLayout?
         private var horizontalCollectionView: HorizontalPagingCollectionView?
 
-        // Data & State
         private enum CellMode {
             case unconfigured
             case video(playUrl: String)
@@ -303,28 +261,12 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var itemStatusObservation: NSKeyValueObservation?
         private var itemFailureObserver: NSObjectProtocol?
         private weak var observedItem: AVPlayerItem?
-        /// The item this layer has *confirmed* rendered. `isReadyForDisplay` is
-        /// delivered asynchronously by KVO, so the bare flag can still be the
-        /// replaced item's `true`; readiness is only trusted together with this
-        /// identity token (see `isLayerReady(for:)`).
         private var readyItem: AVPlayerItem?
-        /// KVO on the slot player's `currentItem`. The pool's foreground heal
-        /// replaces the item without going through `attach`, which would otherwise
-        /// leave `alpha == 1` over a blank layer (black flash).
         private var playerCurrentItemObservation: NSKeyValueObservation?
-        /// Player the observation above is bound to, so a repeated `attach` of the
-        /// same slot does not churn KVO registration.
         private weak var observedCurrentItemPlayer: AVPlayer?
-        /// One-shot backstop for a ready event that never arrives (a layer that
-        /// keeps `isReadyForDisplay == true` across an item swap produces no
-        /// transition to observe). Invalidated by `clearReadyState()`.
         private var pendingRevealFallback: Task<Void, Never>?
         private var revealSequence: UInt64 = 0
         private var isRecoveringPlayback = false
-        /// Force re-resolves spent on this page. A failing rendition (or a dead
-        /// URL) fails the same way every time, so the old unbounded retry turned
-        /// one bad post into a resolve storm — visible on the server as hundreds
-        /// of resolves for a handful of frames.
         private var playbackRecoveryAttempts = 0
         private static let maxPlaybackRecoveryAttempts = 2
         private(set) var appliedRole: CellRole?
@@ -356,7 +298,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             clipsToBounds = false
             contentView.clipsToBounds = false
 
-            // 1. Single video mode setup
             singlePlayerView.backgroundColor = .clear
             singlePlayerView.alpha = 0.0
             singlePlayerView.clipsToBounds = false
@@ -430,8 +371,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentBgmUrl = nil
             cellMode = .unconfigured
 
-            // CRITICAL: DO NOT call currentSlides.removeAll() or horizontalCollectionView.reloadData() here!
-            // horizontalCollectionView is simply hidden. Its data count matches UIKit layout cache, preventing NSInternalInconsistencyException!
             isReconfiguring = true
             currentSlideIndex = 0
             CATransaction.begin()
@@ -445,8 +384,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         func detachPlayer() {
             attachedSlot = nil
             clearItemObservers()
-            // Detach path: drop both readiness sources so a late KVO delivery can
-            // never reveal a layer that is no longer ours.
             invalidatePlayerCurrentItemObservation()
             clearReadyState()
             singlePlayerView.playerLayer.player = nil
@@ -454,18 +391,12 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.onReadyForDisplay = nil
         }
 
-        // MARK: - Item-bound readiness (single video layer)
 
-        /// `true` only when the layer's own flag refers to the very item we bound
-        /// readiness to. The flag alone is not item-scoped: right after a player or
-        /// item swap it can still carry the previous item's `true`.
         private func isLayerReady(for player: AVPlayer) -> Bool {
             guard let readyItem, player.currentItem === readyItem else { return false }
             return singlePlayerView.playerLayer.isReadyForDisplay
         }
 
-        /// Nulls the readiness token and retires any pending backstop. Called on
-        /// every item identity change.
         private func clearReadyState() {
             readyItem = nil
             revealSequence &+= 1
@@ -479,10 +410,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             observedCurrentItemPlayer = nil
         }
 
-        /// Watches the slot player's current item: a foreground heal can swap it
-        /// behind our back, and the cell must fall back to the cover instead of
-        /// showing an already-empty layer. Re-attaching the same player is a no-op,
-        /// so this stays cheap on role flips and page settles.
         private func observePlayerCurrentItem(_ player: AVPlayer) {
             if playerCurrentItemObservation != nil, observedCurrentItemPlayer === player { return }
             invalidatePlayerCurrentItemObservation()
@@ -494,21 +421,16 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
         }
 
-        /// Item swapped under us: readiness now belongs to the replaced item, so
-        /// hide the video and wait for the new item's frame 0.
         private func handlePlayerItemChanged() {
             guard let slot = attachedSlot,
                   singlePlayerView.playerLayer.player === slot.player else { return }
             clearReadyState()
             guard singlePlayerView.isHidden == false else { return }
             singlePlayerView.alpha = 0.0
-            // Rebind the failure watch to the new item, then wait for its frame.
             observeItemStatus(slot.player.currentItem, videoId: currentItem?.video.id)
             armReadyReveal()
         }
 
-        /// Video hidden, reveal armed for the *next* item-bound ready event.
-        /// Idempotent: safe on every attach / role flip.
         private func armReadyReveal() {
             singlePlayerView.alpha = 0.0
             singlePlayerView.onReadyForDisplay = { [weak self] in
@@ -517,10 +439,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             scheduleRevealBackstop()
         }
 
-        /// A layer that never flips `isReadyForDisplay` back to `false` on an item
-        /// swap emits no transition, so the reveal would stay armed forever. By
-        /// this point the new item's first frame has certainly been presented, so
-        /// binding it and revealing is safe; the guard on the flag still applies.
         private func scheduleRevealBackstop() {
             revealSequence &+= 1
             let sequence = revealSequence
@@ -533,9 +451,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
         }
 
-        /// `PlayerLayerContainer.onReadyForDisplay` is driven by KVO on the layer
-        /// flag, which is not item-scoped by itself. Attribute the event to the item
-        /// the player holds *now*, then reveal.
         private func markReadyFromLayerCallback() {
             guard let slot = attachedSlot,
                   singlePlayerView.playerLayer.player === slot.player,
@@ -545,8 +460,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             revealReadyLayer()
         }
 
-        /// Fade the layer in over the black cell background. The step re-checks
-        /// the bound item: an item swap can land mid-fade.
         private func revealReadyLayer() {
             guard let slot = attachedSlot, isLayerReady(for: slot.player) else { return }
             guard singlePlayerView.alpha != 1.0 else { return }
@@ -555,15 +468,10 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
         }
 
-        /// The one resolution point for this cell. Video layer, gallery slides
-        /// and Live Photo layers all read a mode from here for the same item.
         private var currentContentMode: MediaContentMode {
             MediaContentMode.resolve(aspectRatio: currentItem?.video.aspectRatio)
         }
 
-        /// A gallery slide's own geometry wins: one image post mixes orientations,
-        /// so the post-level mode cannot describe it. A slide without `ar` (the
-        /// server had no real dimensions) inherits the post's mode.
         private func contentMode(for slide: GallerySlide) -> MediaContentMode {
             guard let aspectRatio = slide.aspectRatio, aspectRatio.isFinite, aspectRatio > 0 else {
                 return currentContentMode
@@ -571,14 +479,10 @@ struct VerticalPager: UIViewControllerRepresentable {
             return MediaContentMode.resolve(aspectRatio: aspectRatio)
         }
 
-        /// The fill policy lives on the view, not in the player pool: gravity is
-        /// applied here, where the current item (and its `ar`) is known.
         private func applyVideoGravityForCurrentItem() {
             let mode = currentContentMode
             let gravity = mode.videoGravity
 
-            // `resizeAspectFill` draws past the layer bounds: clip exactly when
-            // the mode is fill, stay unclipped for fit.
             singlePlayerView.updateClipping(for: gravity)
             let layer = singlePlayerView.playerLayer
             guard layer.videoGravity != gravity else { return }
@@ -588,16 +492,11 @@ struct VerticalPager: UIViewControllerRepresentable {
             CATransaction.commit()
         }
 
-        /// Re-applies the current mode to every surface this cell owns. Safe to
-        /// call on each item/slide/role/resolve transition: the writes are
-        /// idempotent and never trigger a layout pass or Auto Layout.
         private func applyContentMode() {
             applyVideoGravityForCurrentItem()
             applyContentModeToGallerySlides()
         }
 
-        /// Re-modes the slides already realized on screen, each from its own `ar`.
-        /// Newly dequeued cells get the same treatment in `cellForItemAt`.
         private func applyContentModeToGallerySlides() {
             guard let cv = horizontalCollectionView else { return }
             for case let cell as GallerySlideCell in cv.visibleCells {
@@ -610,23 +509,16 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         func attach(slot: FeedPlayerPool.PlayerSlot) {
             guard singlePlayerView.isHidden == false else { return }
-            // Single choke point for sticky-prewarm take-over and re-attach:
-            // resolve this item's mode before any surface is presented, and never
-            // inherit the mode of the page that occupied this cell before.
             applyContentMode()
 
             let player = slot.player
             let item = player.currentItem
-            // Readiness belongs to an item identity. If the identity moved (reuse,
-            // take-over, heal) the old `true` is void before anything is presented.
             if readyItem !== item { clearReadyState() }
 
             let alreadyAttached = attachedSlot === slot
                 && singlePlayerView.playerLayer.player === player
                 && observedItem === item
             if alreadyAttached {
-                // Take-over fast path: reveal only on item-bound readiness, else
-                // stay black and wait for this item's frame 0.
                 if isLayerReady(for: player) {
                     revealReadyLayer()
                 } else {
@@ -635,8 +527,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 return
             }
             attachedSlot = slot
-            // Watch the player's item from now on: the foreground heal may replace
-            // it without another attach, and that must not stay behind alpha 1.
             observePlayerCurrentItem(player)
             observeItemStatus(item, videoId: currentItem?.video.id)
             if singlePlayerView.playerLayer.player !== player {
@@ -654,7 +544,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             viewModel: FeedViewModel,
             store: FeedStreamStore
         ) {
-            // Item switch: readiness is bound to the outgoing item's identity.
             if currentItem?.streamId != item.streamId {
                 clearReadyState()
                 playbackRecoveryAttempts = 0
@@ -662,10 +551,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentItem = item
             currentViewModel = viewModel
             currentStore = store
-            // Item switch: resolve geometry synchronously. Deliberately only the
-            // single-video surfaces: the gallery collection view may still hold the
-            // *previous* item's slides, and the `.gallery` resolve branch re-modes
-            // them after its own reload. Nothing is inherited either way.
             applyVideoGravityForCurrentItem()
             if let attached = attachedSlot,
                attached.currentStreamId != item.streamId {
@@ -680,8 +565,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentTask?.cancel()
             currentTask = Task { @MainActor [weak self] in
                 guard let self else { return }
-                // Force-latest: every landing page takes a fresh mint off the
-                // detail wire; nothing is remembered between landings.
                 let result = await viewModel.resolveMedia(id: video.id)
                 guard self.currentItem?.streamId == streamId,
                       case .ready(let media) = result else { return }
@@ -697,8 +580,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     self.horizontalCollectionView?.isHidden = true
                     self.singlePlayerView.isHidden = false
                     self.horizontalCollectionView?.reloadData()
-                    // Re-resolve landing after a reuse (or after `ar` arrived):
-                    // re-assert the mode before the first frame shows.
                     self.applyVideoGravityForCurrentItem()
 
                     self.refreshPlayback(store: store)
@@ -725,8 +606,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     CATransaction.commit()
                     self.isReconfiguring = false
 
-                    // Slide 0 is realized now: give every visible slide its own
-                    // mode before the first image lands.
                     self.applyContentModeToGallerySlides()
 
                     self.refreshPlayback(store: store)
@@ -776,7 +655,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                   let viewModel = currentViewModel,
                   let store = currentStore else { return }
             guard playbackRecoveryAttempts < Self.maxPlaybackRecoveryAttempts else {
-                // Give up on this page: hide the video, keep the page black.
                 clearReadyState()
                 singlePlayerView.alpha = 0.0
                 return
@@ -801,8 +679,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                         self.refreshPlayback(store: store)
                     }
                 case .notFound:
-                    // Skip is owned by the pager: hide the video rather than
-                    // retrying the same dead URL forever. The page stays black.
                     self.clearReadyState()
                     self.singlePlayerView.alpha = 0.0
                 default:
@@ -812,9 +688,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
         func refreshPlayback(store: FeedStreamStore) {
             guard let item = currentItem else { return }
-            // Every refresh is a transition (page change, role change, failure
-            // recovery): re-derive this item's mode instead of trusting whatever
-            // the previous page left on the surfaces.
             applyContentMode()
             let role = CellRole.of(
                 streamId: item.streamId,
@@ -824,12 +697,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             applyRole(role, store: store)
         }
 
-        /// Apply a role only when it actually changes, so scroll callbacks
-        /// cannot thrash the player pool.
         func applyRole(_ role: CellRole, store: FeedStreamStore) {
             guard let item = currentItem else { return }
-            // Role flips are prewarm take-overs: the surfaces must carry *this*
-            // item's mode, not the one the slot was prepared with earlier.
             applyContentMode()
 
             switch cellMode {
@@ -906,14 +775,12 @@ struct VerticalPager: UIViewControllerRepresentable {
             appliedRole = role
         }
 
-        // MARK: - Live Photo Momentum Debounce
 
         private func scheduleMotionPlay(at index: Int) {
             motionDebounceTask?.cancel()
             guard index >= 0, index < currentSlides.count else { return }
             let slide = currentSlides[index]
             guard let motionUrl = slide.motionVideoUrl else {
-                // Slide is pure image: free hardware video decoder immediately!
                 if let cv = horizontalCollectionView,
                    let cell = cv.cellForItem(at: IndexPath(item: index, section: 0)) as? GallerySlideCell {
                     cell.detachMotion()
@@ -923,7 +790,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
 
             motionDebounceTask = Task { @MainActor [weak self] in
-                // 50ms momentum debounce: prevent decoder thrashing during fast flicking
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 guard let self, !Task.isCancelled, self.currentSlideIndex == index else { return }
                 guard index >= 0, index < self.currentSlides.count else { return }
@@ -937,9 +803,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     visibleStreamIds: [self.currentItem?.streamId ?? 0]
                 )
                 let slideKey = "\(self.currentItem?.video.id ?? "feed")_\(slide.id)"
-                // The motion layer renders this slide, so it takes the slide's
-                // mode, not the post's: a portrait slide inside a landscape post
-                // must fill in both its cover and its Live Photo.
                 let mode = self.contentMode(for: slide)
                 slot.prepare(
                     streamId: self.currentItem?.streamId ?? 0,
@@ -953,7 +816,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
         }
 
-        // MARK: - UICollectionViewDataSource & Delegate (Horizontal Gallery)
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
             currentSlides.count
@@ -964,8 +826,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             guard indexPath.item >= 0 && indexPath.item < currentSlides.count else {
                 return cell
             }
-            // Dequeued cells are reused across items: hand over the slide's own
-            // mode so its cover renders in its final fill/fit box immediately.
             let slide = currentSlides[indexPath.item]
             cell.configure(slide: slide, mode: contentMode(for: slide))
             return cell
@@ -984,10 +844,8 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-            // Nothing to cancel: slide images land in a bounded NSCache.
         }
 
-        // MARK: - Horizontal Scroll & Sliding Window
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !isReconfiguring else { return }
@@ -997,14 +855,9 @@ struct VerticalPager: UIViewControllerRepresentable {
 
             if newIndex != currentSlideIndex && newIndex >= 0 && newIndex < currentSlides.count {
                 currentSlideIndex = newIndex
-                // Slide switch: the incoming slide must not inherit the outgoing
-                // one's fill/fit state. Idempotent, no layout pass, and this
-                // branch only runs when the index actually changes.
                 applyContentModeToGallerySlides()
-                // Detach previous slide's motion
                 FeedPlayerPool.shared.activeSlot.clear()
 
-                // Prefetch next neighbour
                 let next = newIndex + 1
                 if next < currentSlideUrls.count {
                     ImagePipeline.shared.prefetch(urls: [currentSlideUrls[next]])
@@ -1024,7 +877,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
     }
 
-    // MARK: - Coordinator
 
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
@@ -1032,7 +884,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         var viewModel: FeedViewModel
         weak var controller: FeedCollectionViewController?
 
-        /// Prewarm anchor and hysteresis direction.
         private var prewarmAnchorIndex = 0
         private var prewarmDirection: PrewarmDirection = .next
 
@@ -1079,14 +930,11 @@ struct VerticalPager: UIViewControllerRepresentable {
         ) {
             guard let feedCell = cell as? FeedVideoCell else { return }
             if feedCell.currentItem?.streamId == store.prewarmStreamId {
-                // Keep the prepared neighbour attached while it is just
-                // outside the viewport; the next micro-drag must not re-bind.
                 return
             }
             feedCell.detachPlayer()
         }
 
-        // MARK: - Scroll & Single-Player Page Settling
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             guard !store.items.isEmpty else { return }
@@ -1196,9 +1044,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             let targetId = store.items[index].streamId
             if store.activeStreamId != targetId {
                 store.activeStreamId = targetId
-                // Revoke the old owner before the new cell resolves. This
-                // closes the window where slow media resolution leaves stale
-                // gallery BGM playing under the next page.
                 FeedPlayerPool.shared.handlePageChanged()
             }
             store.visibleStreamIds = [targetId]
