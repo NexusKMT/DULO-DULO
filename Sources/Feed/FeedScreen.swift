@@ -75,7 +75,7 @@ struct FeedScreen: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 8)
-                    .background(DuloCoral)
+                    .background(Color(red: 0xEF / 255.0, green: 0x51 / 255.0, blue: 0x42 / 255.0))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }

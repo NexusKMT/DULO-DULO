@@ -19,8 +19,6 @@ public struct GallerySlide: Identifiable, Hashable, Equatable {
         self.motionVideoUrl = motionVideoUrl
         self.aspectRatio = aspectRatio
     }
-
-    public var isLivePhoto: Bool { motionVideoUrl != nil }
 }
 
 /// What a resolved identity actually contains: a video stream or an image/gallery post.

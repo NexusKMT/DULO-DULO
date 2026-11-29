@@ -64,11 +64,6 @@ final class ImagePipeline {
         }
     }
 
-    // MARK: - Compatibility Stubs (Pinned Images Removed for Jetsam Safety)
-
-    func pin(urls: [URL]) {}
-    func unpin(urls: [URL]) {}
-
     // MARK: - Synchronous RAM Probe
 
     /// Synchronously retrieves a decoded image from RAM if available.
