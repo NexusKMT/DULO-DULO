@@ -24,7 +24,7 @@ struct MediaClient {
 
 
     func loadManifestIndex(baseUrl: String) async throws -> ManifestIndex {
-        let base = try Self.serverBase(baseUrl)
+        let base = Self.serverBase(baseUrl)
         let url = base.appendingPathComponent("manifest.index.json")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "GET"
@@ -32,13 +32,11 @@ struct MediaClient {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw MediaException("分片索引不可用: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }
-        let index = try JSONDecoder().decode(ManifestIndex.self, from: data)
-        guard index.isUsable else { throw MediaException("分片索引版本不支持") }
-        return index
+        return try JSONDecoder().decode(ManifestIndex.self, from: data)
     }
 
     func loadShard(_ shard: ShardRef, baseUrl: String) async throws -> [VideoItem] {
-        let base = try Self.serverBase(baseUrl)
+        let base = Self.serverBase(baseUrl)
         let url = base.appendingPathComponent(shard.p)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "GET"
@@ -50,17 +48,7 @@ struct MediaClient {
         return shard.items.map { VideoItem(id: $0.id, title: $0.title, aspectRatio: $0.ar) }
     }
 
-    private static func serverBase(_ baseUrl: String) throws -> URL {
-        let trimmed = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var base = URL(string: trimmed),
-              let scheme = base.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              base.host != nil else {
-            throw MediaException("地址格式无效")
-        }
-        if base.path.hasSuffix("/") {
-            base = base.deletingLastPathComponent()
-        }
-        return base
+    private static func serverBase(_ baseUrl: String) -> URL {
+        URL(string: baseUrl)!
     }
 }

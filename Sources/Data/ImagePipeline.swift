@@ -3,47 +3,14 @@ import Foundation
 import UIKit
 import ImageIO
 
-actor AsyncSemaphore {
-    private var permits: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    init(value: Int) {
-        self.permits = value
-    }
-
-    func wait() async {
-        if permits > 0 {
-            permits -= 1
-            return
-        }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-
-    func signal() {
-        if !waiters.isEmpty {
-            let waiter = waiters.removeFirst()
-            waiter.resume()
-        } else {
-            permits += 1
-        }
-    }
-}
-
 @MainActor
 final class ImagePipeline {
     static let shared = ImagePipeline()
-
-    private static let decodeSemaphore = AsyncSemaphore(value: 2)
-    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
 
     private init() {}
 
 
     func loadImage(for url: URL) async -> UIImage? {
-        if let pending = inFlight[url] {
-            return await pending.value
-        }
-
         let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
             let rawData: Data
             do {
@@ -61,19 +28,10 @@ final class ImagePipeline {
                 return nil
             }
 
-            await ImagePipeline.decodeSemaphore.wait()
-            defer {
-                Task { await ImagePipeline.decodeSemaphore.signal() }
-            }
-
             return ImagePipeline.decodeAndDownsample(data: rawData)
         }
 
-        inFlight[url] = task
-        let image = await task.value
-        inFlight.removeValue(forKey: url)
-
-        return image
+        return await task.value
     }
 
     nonisolated private static func decodeAndDownsample(data: Data, maxPixelSize: CGFloat = 1920) -> UIImage? {

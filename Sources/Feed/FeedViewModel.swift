@@ -53,7 +53,9 @@ final class FeedViewModel: ObservableObject {
     private func loadShardedFeed() async throws {
         let baseUrl = AppSettings.assetsBaseUrl
         let index = try await client.loadManifestIndex(baseUrl: baseUrl)
-        let start = Int.random(in: 0..<index.shards.count)
+        guard let start = index.shards.indices.randomElement() else {
+            throw MediaException("分片索引为空")
+        }
         let first = try await client.loadShard(index.shards[start], baseUrl: baseUrl)
         guard !first.isEmpty else { throw MediaException("服务器目录中无可用视频") }
         mergedShardPaths = [index.shards[start].p]

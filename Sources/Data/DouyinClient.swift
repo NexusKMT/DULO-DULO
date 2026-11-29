@@ -24,7 +24,7 @@ struct DouyinClient {
     }
 
     func content(for awemeId: String) async throws -> PlayableMedia {
-        let request = try Self.detailRequest(awemeId: awemeId)
+        let request = Self.detailRequest(awemeId: awemeId)
         let data = try await fetch(request)
         return try Self.content(fromDetail: data, awemeId: awemeId)
     }
@@ -51,13 +51,8 @@ struct DouyinClient {
     }
 
 
-    static func detailRequest(awemeId: String) throws -> URLRequest {
-        guard isPlausible(awemeId: awemeId) else { throw Failure.notFound }
-        guard var components = URLComponents(string: AppSettings.assetsBaseUrl) else {
-            throw Failure.malformed
-        }
-        components.path = "/detail/\(awemeId)"
-        guard let url = components.url else { throw Failure.malformed }
+    static func detailRequest(awemeId: String) -> URLRequest {
+        let url = URL(string: "\(AppSettings.assetsBaseUrl)/detail/\(awemeId)")!
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = requestTimeout
@@ -79,11 +74,6 @@ struct DouyinClient {
         return configuration
     }
 
-    static func isPlausible(awemeId: String) -> Bool {
-        !awemeId.isEmpty && awemeId.allSatisfy { $0.isASCII && ($0.isNumber || $0.isLetter) }
-    }
-
-
     static func content(fromDetail data: Data, awemeId: String) throws -> PlayableMedia {
         let envelope: DetailEnvelope
         do {
@@ -98,28 +88,23 @@ struct DouyinClient {
     }
 
     private static func media(from aweme: Aweme, awemeId: String) throws -> PlayableMedia {
-        let slides = gallerySlides(from: aweme, awemeId: awemeId)
+        guard let mediaType = aweme.mediaType else { throw Failure.notFound }
 
-        if let mediaType = aweme.mediaType {
-            if mediaType == 4 {
-                guard let video = aweme.video, let content = videoContent(video) else {
-                    throw Failure.notFound
-                }
-                return content
+        switch mediaType {
+        case 4:
+            guard let video = aweme.video, let content = videoContent(video) else {
+                throw Failure.notFound
             }
-            if mediaType == 2 || mediaType == 42 {
-                guard !slides.isEmpty else { throw Failure.notFound }
-                return galleryMedia(from: aweme, slides: slides)
-            }
-        }
-
-        if !slides.isEmpty {
-            return galleryMedia(from: aweme, slides: slides)
-        }
-        if let video = aweme.video, let content = videoContent(video) {
             return content
+
+        case 2, 42:
+            let slides = gallerySlides(from: aweme, awemeId: awemeId)
+            guard !slides.isEmpty else { throw Failure.notFound }
+            return galleryMedia(from: aweme, slides: slides)
+
+        default:
+            throw Failure.notFound
         }
-        throw Failure.notFound
     }
 
     private static func gallerySlides(from aweme: Aweme, awemeId: String) -> [GallerySlide] {
@@ -199,12 +184,6 @@ private struct DetailEnvelope: Decodable {
     let statusCode: Int?
     let awemeDetail: Aweme?
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        statusCode = container.lenientInt(.statusCode)
-        awemeDetail = try? container.decode(Aweme.self, forKey: .awemeDetail)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case statusCode = "status_code"
         case awemeDetail = "aweme_detail"
@@ -217,14 +196,6 @@ private struct Aweme: Decodable {
     let music: Music?
     let mediaType: Int?
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        video = try? container.decode(Video.self, forKey: .video)
-        images = try? container.decode([Image].self, forKey: .images)
-        music = try? container.decode(Music.self, forKey: .music)
-        mediaType = container.lenientInt(.mediaType)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case video, images, music
         case mediaType = "media_type"
@@ -235,13 +206,6 @@ private struct Video: Decodable {
     let bitRate: [BitRate]?
     let playAddr: URLList?
     let playAddrH264: URLList?
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        bitRate = try? container.decode([BitRate].self, forKey: .bitRate)
-        playAddr = try? container.decode(URLList.self, forKey: .playAddr)
-        playAddrH264 = try? container.decode(URLList.self, forKey: .playAddrH264)
-    }
 
     private enum CodingKeys: String, CodingKey {
         case bitRate = "bit_rate"
@@ -261,7 +225,7 @@ private struct BitRate: Decodable {
         bitRate = container.lenientInt64(.bitRate)
         gearName = container.lenientString(.gearName)
         isH265 = container.lenientBool(.isH265)
-        playAddr = try? container.decode(URLList.self, forKey: .playAddr)
+        playAddr = try container.decodeIfPresent(URLList.self, forKey: .playAddr)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -278,14 +242,6 @@ private struct Image: Decodable {
     let height: Int?
     let video: Video?
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        urlList = container.stringArray(.urlList)
-        width = container.lenientInt(.width)
-        height = container.lenientInt(.height)
-        video = try? container.decode(Video.self, forKey: .video)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case urlList = "url_list"
         case width, height, video
@@ -295,11 +251,6 @@ private struct Image: Decodable {
 private struct Music: Decodable {
     let playUrl: URLList?
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        playUrl = try? container.decode(URLList.self, forKey: .playUrl)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case playUrl = "play_url"
     }
@@ -308,24 +259,12 @@ private struct Music: Decodable {
 private struct URLList: Decodable {
     let urlList: [String]?
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        urlList = container.stringArray(.urlList)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case urlList = "url_list"
     }
 }
 
 private extension KeyedDecodingContainer {
-    func lenientInt(_ key: Key) -> Int? {
-        if let value = try? decode(Int.self, forKey: key) { return value }
-        if let value = try? decode(Double.self, forKey: key) { return Int(value) }
-        if let value = try? decode(String.self, forKey: key) { return Int(value) }
-        return nil
-    }
-
     func lenientInt64(_ key: Key) -> Int64? {
         if let value = try? decode(Int64.self, forKey: key) { return value }
         if let value = try? decode(Double.self, forKey: key) { return Int64(value) }
@@ -346,9 +285,5 @@ private extension KeyedDecodingContainer {
         if let value = try? decode(String.self, forKey: key) { return value }
         if let value = try? decode(Int64.self, forKey: key) { return String(value) }
         return nil
-    }
-
-    func stringArray(_ key: Key) -> [String]? {
-        try? decode([String].self, forKey: key)
     }
 }
