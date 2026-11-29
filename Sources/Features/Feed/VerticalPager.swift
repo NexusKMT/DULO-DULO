@@ -1021,7 +1021,9 @@ struct VerticalPager: UIViewControllerRepresentable {
             didEndDisplaying cell: UICollectionViewCell,
             forItemAt indexPath: IndexPath
         ) {
-            (cell as? FeedVideoCell)?.deactivate()
+            guard let cell = cell as? FeedVideoCell,
+                  cell.currentItem?.streamId != store.prewarmStreamId else { return }
+            cell.deactivate()
         }
 
         func collectionView(
@@ -1063,7 +1065,11 @@ struct VerticalPager: UIViewControllerRepresentable {
             guard store.prewarmStreamId != target else { return }
 
             store.setPrewarm(index: targetIndex)
-            refreshVisiblePlayback()
+            if let cell = controller?.collectionView.cellForItem(
+                at: IndexPath(item: targetIndex, section: 0)
+            ) as? FeedVideoCell {
+                cell.refreshPlayback(store: store)
+            }
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
