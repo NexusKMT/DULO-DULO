@@ -823,7 +823,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                 active: store.activeStreamId,
                 prewarm: store.prewarmStreamId
             )
-            applyRole(role, store: store, gravity: gravity)
+            applyRole(role, store: store)
         }
 
         /// Apply a role only when it actually changes, so scroll callbacks
