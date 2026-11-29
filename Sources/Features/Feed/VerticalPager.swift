@@ -263,6 +263,7 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var itemFailureObserver: NSObjectProtocol?
         private weak var observedItem: AVPlayerItem?
         private var readyItem: AVPlayerItem?
+        private var videoOutput: AVPlayerItemVideoOutput?
         private var pendingRevealFallback: Task<Void, Never>?
         private var revealSequence: UInt64 = 0
         private var isRecoveringPlayback = false
@@ -437,6 +438,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             clearReadyState()
             videoPlayer.pause()
             videoPlayer.replaceCurrentItem(with: nil)
+            videoOutput = nil
             currentVideoUrl = nil
             singlePlayerView.playerLayer.player = nil
             singlePlayerView.alpha = 0.0
@@ -462,6 +464,10 @@ struct VerticalPager: UIViewControllerRepresentable {
         func prepareForBackground() {
             needsForegroundRestore = true
             clearReadyState()
+            if let videoOutput {
+                videoPlayer.currentItem?.remove(videoOutput)
+            }
+            videoOutput = nil
             singlePlayerView.alpha = 0.0
             singlePlayerView.playerLayer.player = nil
             singlePlayerView.onReadyForDisplay = nil
@@ -511,6 +517,36 @@ struct VerticalPager: UIViewControllerRepresentable {
         private func isLayerReady(for player: AVPlayer) -> Bool {
             guard let readyItem, player.currentItem === readyItem else { return false }
             return singlePlayerView.playerLayer.isReadyForDisplay
+        }
+
+        private func ensureVideoOutput(for item: AVPlayerItem?) {
+            guard let item else {
+                videoOutput = nil
+                return
+            }
+            if let videoOutput,
+               item.outputs.contains(where: { $0 === videoOutput }) {
+                return
+            }
+            if let videoOutput {
+                videoPlayer.currentItem?.remove(videoOutput)
+            }
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            item.add(output)
+            videoOutput = output
+        }
+
+        private func hasDecodedFrame() -> Bool {
+            guard let videoOutput,
+                  videoPlayer.currentItem != nil else { return false }
+            let time = videoPlayer.currentTime()
+            guard time.isValid && !time.isIndefinite else { return false }
+            return videoOutput.copyPixelBuffer(
+                forItemTime: time,
+                itemTimeForDisplay: nil
+            ) != nil
         }
 
         private func clearReadyState() {
@@ -571,11 +607,12 @@ struct VerticalPager: UIViewControllerRepresentable {
             guard !needsForegroundRestore else { return }
             guard singlePlayerView.isHidden == false else { return }
             applyContentMode()
-            singlePlayerView.playerLayer.player = videoPlayer
             let item = videoPlayer.currentItem
+            ensureVideoOutput(for: item)
+            singlePlayerView.playerLayer.player = videoPlayer
             if readyItem !== item { clearReadyState() }
             observeItemStatus(item, videoId: currentItem?.video.id)
-            if isLayerReady(for: videoPlayer) {
+            if isLayerReady(for: videoPlayer), hasDecodedFrame() {
                 revealReadyLayer()
             } else {
                 armReadyReveal()
@@ -595,24 +632,29 @@ struct VerticalPager: UIViewControllerRepresentable {
             let sequence = revealSequence
             pendingRevealFallback?.cancel()
             pendingRevealFallback = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 320_000_000)
-                guard !Task.isCancelled, let self, self.revealSequence == sequence else { return }
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    guard !Task.isCancelled, let self, self.revealSequence == sequence else { return }
+                    guard self.hasDecodedFrame() else { continue }
+                    self.markReadyFromLayerCallback()
+                    if self.singlePlayerView.alpha == 1.0 { return }
+                }
                 self.pendingRevealFallback = nil
-                self.markReadyFromLayerCallback()
             }
         }
 
         private func markReadyFromLayerCallback() {
             guard singlePlayerView.playerLayer.player === videoPlayer,
                   singlePlayerView.playerLayer.isReadyForDisplay,
-                  let item = videoPlayer.currentItem else { return }
+                  let item = videoPlayer.currentItem,
+                  hasDecodedFrame() else { return }
             readyItem = item
             revealReadyLayer()
         }
 
         private func revealReadyLayer() {
             guard !needsForegroundRestore else { return }
-            guard isLayerReady(for: videoPlayer) else { return }
+            guard isLayerReady(for: videoPlayer), hasDecodedFrame() else { return }
             guard singlePlayerView.alpha != 1.0 else { return }
             UIView.animate(withDuration: 0.12, delay: 0, options: [.curveLinear, .beginFromCurrentState]) {
                 self.singlePlayerView.alpha = 1.0
