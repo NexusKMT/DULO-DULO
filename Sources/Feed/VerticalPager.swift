@@ -563,7 +563,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentTask?.cancel()
             currentTask = Task { @MainActor [weak self] in
                 guard let self else { return }
-                let result = await viewModel.resolveMedia(id: video.id)
+                let result = await viewModel.loadMedia(id: video.id)
                 guard self.currentItem?.streamId == streamId,
                       case .ready(let media) = result else { return }
 
@@ -660,7 +660,7 @@ struct VerticalPager: UIViewControllerRepresentable {
 
             Task { @MainActor [weak self] in
                 defer { self?.isRecoveringPlayback = false }
-                let result = await viewModel.resolveMedia(id: videoId, force: true)
+                let result = await viewModel.loadMedia(id: videoId, force: true)
                 guard let self,
                       !Task.isCancelled,
                       self.currentItem?.video.id == videoId else { return }

@@ -23,7 +23,7 @@ struct DouyinClient {
         self.init(session: URLSession(configuration: Self.makeConfiguration()))
     }
 
-    func content(for awemeId: String) async throws -> ResolvedMedia {
+    func content(for awemeId: String) async throws -> PlayableMedia {
         let request = try Self.detailRequest(awemeId: awemeId)
         let data = try await fetch(request)
         return try Self.content(fromDetail: data, awemeId: awemeId)
@@ -84,7 +84,7 @@ struct DouyinClient {
     }
 
 
-    static func content(fromDetail data: Data, awemeId: String) throws -> ResolvedMedia {
+    static func content(fromDetail data: Data, awemeId: String) throws -> PlayableMedia {
         let envelope: DetailEnvelope
         do {
             envelope = try JSONDecoder().decode(DetailEnvelope.self, from: data)
@@ -97,7 +97,7 @@ struct DouyinClient {
         return try media(from: aweme, awemeId: awemeId)
     }
 
-    private static func media(from aweme: Aweme, awemeId: String) throws -> ResolvedMedia {
+    private static func media(from aweme: Aweme, awemeId: String) throws -> PlayableMedia {
         var slides: [GallerySlide] = []
         for image in aweme.images ?? [] {
             guard let slide = gallerySlide(from: image, id: "\(awemeId)_\(slides.count)") else {
@@ -115,7 +115,7 @@ struct DouyinClient {
         throw Failure.notFound
     }
 
-    private static func videoContent(_ video: Video) -> ResolvedMedia? {
+    private static func videoContent(_ video: Video) -> PlayableMedia? {
         guard let url = playURL(of: video) else { return nil }
         return .video(url: url.absoluteString)
     }

@@ -17,7 +17,7 @@ struct GallerySlide: Identifiable, Hashable, Equatable {
     }
 }
 
-enum ResolvedMedia: Equatable {
+enum PlayableMedia: Equatable {
     case video(url: String)
 
     case images(music: String?, slides: [GallerySlide])

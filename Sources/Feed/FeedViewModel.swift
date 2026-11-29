@@ -11,7 +11,7 @@ final class FeedViewModel: ObservableObject {
 
     private struct InFlight {
         let requestId: Int
-        let task: Task<MediaResolution, Never>
+        let task: Task<MediaLoadResult, Never>
     }
 
     private var inFlight: [String: InFlight] = [:]
@@ -78,13 +78,13 @@ final class FeedViewModel: ObservableObject {
     }
 
     @discardableResult
-    func resolveMedia(id: String, force: Bool = false) async -> MediaResolution {
+    func loadMedia(id: String, force: Bool = false) async -> MediaLoadResult {
         if let pending = inFlight[id], !force {
             return await pending.task.value
         }
         let requestId = nextRequestId
         nextRequestId += 1
-        let task = Task<MediaResolution, Never> {
+        let task = Task<MediaLoadResult, Never> {
             do {
                 let content = try await DouyinClient.shared.content(for: id)
                 return .ready(content)
