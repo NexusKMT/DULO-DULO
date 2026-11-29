@@ -109,3 +109,82 @@ final class FeedViewModel: ObservableObject {
         return result
     }
 }
+
+struct FeedStreamItem {
+    let streamId: Int64
+    let video: VideoItem
+}
+
+@MainActor
+final class FeedStreamStore: ObservableObject {
+    @Published private(set) var items: [FeedStreamItem] = []
+    @Published var activeStreamId: Int64 = 0
+
+    private let queue: ShuffledVideoQueue<SystemRandomNumberGenerator>
+    private var nextStreamId: Int64 = 0
+
+    init(videos: [VideoItem]) {
+        precondition(!videos.isEmpty)
+        queue = ShuffledVideoQueue(videos: videos)
+        seed()
+    }
+
+    private func seed() {
+        let initialBatch = 100
+        for _ in 0..<initialBatch {
+            items.append(FeedStreamItem(streamId: nextStreamId, video: queue.next()))
+            nextStreamId += 1
+        }
+        if let first = items.first {
+            activeStreamId = first.streamId
+        }
+    }
+
+    func appendVideos(_ videos: [VideoItem]) {
+        queue.append(videos)
+    }
+
+    func appendNextIfNeeded(near index: Int) {
+        guard index >= items.count - 10 else { return }
+        for _ in 0..<30 {
+            items.append(FeedStreamItem(streamId: nextStreamId, video: queue.next()))
+            nextStreamId += 1
+        }
+    }
+}
+
+final class ShuffledVideoQueue<Random: RandomNumberGenerator> {
+    private var videos: [VideoItem]
+    private var random: Random
+    private var remaining: [VideoItem] = []
+    private var headIndex = 0
+    private var lastId: String?
+
+    var itemsCount: Int { videos.count }
+
+    init(videos: [VideoItem], random: Random = SystemRandomNumberGenerator()) {
+        precondition(!videos.isEmpty, "an empty library cannot create a queue")
+        self.videos = videos
+        self.random = random
+    }
+
+    func append(_ more: [VideoItem]) {
+        guard !more.isEmpty else { return }
+        videos.append(contentsOf: more)
+    }
+
+    func next() -> VideoItem {
+        if headIndex >= remaining.count {
+            remaining = videos.shuffled(using: &random)
+            headIndex = 0
+            if remaining.count > 1, remaining[0].id == lastId {
+                let swapIndex = Int.random(in: 1..<remaining.count, using: &random)
+                remaining.swapAt(0, swapIndex)
+            }
+        }
+        let item = remaining[headIndex]
+        headIndex += 1
+        lastId = item.id
+        return item
+    }
+}

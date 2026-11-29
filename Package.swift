@@ -9,7 +9,7 @@ let package = Package(
             path: "Sources",
             sources: [
                 "Data",
-                "Feed/ShuffledVideoQueue.swift",
+                "Feed/FeedState.swift",
                 "Player/MediaContentMode.swift",
             ]
         ),
