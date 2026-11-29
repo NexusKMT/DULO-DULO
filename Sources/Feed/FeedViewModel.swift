@@ -137,15 +137,10 @@ final class FeedViewModel: ObservableObject {
     /// Bridges the client-native content into the shape the pager renders.
     private static func media(from content: MediaContent, id: String) -> ResolvedMedia {
         switch content {
-        case .video(let url, let width, let height):
-            return .video(
-                url: url.absoluteString,
-                width: width,
-                height: height
-            )
+        case .video(let url):
+            return .video(url: url.absoluteString)
         case .images(let slides, let music):
             return .images(
-                urls: slides.map { $0.imageUrl.absoluteString },
                 music: music?.absoluteString,
                 slides: slides.enumerated().map { index, slide in
                     GallerySlide(

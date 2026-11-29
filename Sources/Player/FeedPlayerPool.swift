@@ -69,7 +69,6 @@ public final class FeedPlayerPool {
             playUrl: String,
             isMuted: Bool = false,
             autoplay: Bool,
-            videoGravity: AVLayerVideoGravity = .resizeAspect,
             disableAudioTracks: Bool = false
         ) {
             let effectiveMuted = isMuted || disableAudioTracks

@@ -573,8 +573,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             return MediaContentMode.resolve(aspectRatio: aspectRatio)
         }
 
-        /// The fill policy lives on the view, not in the player pool:
-        /// `slot.prepare(videoGravity:)` never reached the layer, so gravity is
+        /// The fill policy lives on the view, not in the player pool: gravity is
         /// applied here, where the current item (and its `ar`) is known.
         private func applyVideoGravityForCurrentItem() {
             let mode = currentContentMode
@@ -690,7 +689,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                       case .ready(let media) = result else { return }
 
                 switch media {
-                case .video(let playUrl, _, _):
+                case .video(let playUrl):
                     self.cellMode = .video(playUrl: playUrl)
                     self.currentSlides = []
                     self.currentSlideUrls = []
@@ -706,8 +705,8 @@ struct VerticalPager: UIViewControllerRepresentable {
 
                     self.refreshPlayback(store: store)
 
-                case .images(let urls, let music, let slides):
-                    let effectiveSlides = slides.isEmpty ? urls.enumerated().map { GallerySlide(id: "\(video.id)_\($0)", imageUrl: $1) } : slides
+                case .images(let music, let slides):
+                    let effectiveSlides = slides
                     self.cellMode = .gallery(slides: effectiveSlides, bgmUrl: music)
                     self.currentSlides = effectiveSlides
                     self.currentSlideUrls = effectiveSlides.compactMap { URL(string: $0.imageUrl) }
@@ -798,7 +797,7 @@ struct VerticalPager: UIViewControllerRepresentable {
 
                 switch result {
                 case .ready(let media):
-                    if case .video(let playUrl, _, _) = media {
+                    if case .video(let playUrl) = media {
                         self.resolvedPlayUrl = playUrl
                         self.cellMode = .video(playUrl: playUrl)
                         self.refreshPlayback(store: store)
@@ -813,16 +812,12 @@ struct VerticalPager: UIViewControllerRepresentable {
                 }
             }
         }
-        func refreshPlayback(
-            store: FeedStreamStore,
-            gravity gravityOverride: AVLayerVideoGravity? = nil
-        ) {
+        func refreshPlayback(store: FeedStreamStore) {
             guard let item = currentItem else { return }
             // Every refresh is a transition (page change, role change, failure
             // recovery): re-derive this item's mode instead of trusting whatever
             // the previous page left on the surfaces.
             applyContentMode()
-            let gravity = gravityOverride ?? currentContentMode.videoGravity
             let role = CellRole.of(
                 streamId: item.streamId,
                 active: store.activeStreamId,
@@ -833,16 +828,11 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         /// Apply a role only when it actually changes, so scroll callbacks
         /// cannot thrash the player pool.
-        func applyRole(
-            _ role: CellRole,
-            store: FeedStreamStore,
-            gravity gravityOverride: AVLayerVideoGravity? = nil
-        ) {
+        func applyRole(_ role: CellRole, store: FeedStreamStore) {
             guard let item = currentItem else { return }
             // Role flips are prewarm take-overs: the surfaces must carry *this*
             // item's mode, not the one the slot was prepared with earlier.
             applyContentMode()
-            let gravity = gravityOverride ?? currentContentMode.videoGravity
 
             switch cellMode {
             case .video(let playUrl):
@@ -860,8 +850,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                             videoId: item.video.id,
                             playUrl: playUrl,
                             isMuted: false,
-                            autoplay: false,
-                            videoGravity: gravity
+                            autoplay: false
                         )
                     }
                     attach(slot: slot)
@@ -881,8 +870,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                             videoId: item.video.id,
                             playUrl: playUrl,
                             isMuted: true,
-                            autoplay: false,
-                            videoGravity: gravity
+                            autoplay: false
                         )
                     }
                     attach(slot: slot)
@@ -961,7 +949,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     playUrl: motionUrl,
                     isMuted: true,
                     autoplay: true,
-                    videoGravity: mode.videoGravity,
                     disableAudioTracks: true
                 )
                 cell.attachMotion(slot: slot, mode: mode)
