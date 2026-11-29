@@ -3,7 +3,7 @@ import Foundation
 /// The one audible owner at a time. Video slots and gallery BGM are both
 /// represented here so lifecycle events never need to guess from two
 /// independent "current" properties.
-public enum AudioOwner: Equatable {
+enum AudioOwner: Equatable {
     case idle
     case video(streamId: Int64)
     case gallery(streamId: Int64, bgmURL: URL?)
@@ -11,17 +11,17 @@ public enum AudioOwner: Equatable {
 
 /// Reasons why the current owner is not playing. A set is required because
 /// scene, interruption, route, and user intent can overlap.
-public enum AudioPauseReason: Hashable {
+enum AudioPauseReason: Hashable {
     case sceneInactive
     case interruption
     case routeChange
 }
 
-public struct AudioFocusState: Equatable {
-    public var owner: AudioOwner
-    public var pauseReasons: Set<AudioPauseReason>
+struct AudioFocusState: Equatable {
+    var owner: AudioOwner
+    var pauseReasons: Set<AudioPauseReason>
 
-    public init(
+    init(
         owner: AudioOwner = .idle,
         pauseReasons: Set<AudioPauseReason> = []
     ) {
@@ -29,12 +29,12 @@ public struct AudioFocusState: Equatable {
         self.pauseReasons = pauseReasons
     }
 
-    public var shouldPlay: Bool {
+    var shouldPlay: Bool {
         owner != .idle && pauseReasons.isEmpty
     }
 }
 
-public enum AudioFocusEvent: Equatable {
+enum AudioFocusEvent: Equatable {
     case activateVideo(streamId: Int64)
     case activateGallery(streamId: Int64, bgmURL: URL?)
     case pageChanged
@@ -47,7 +47,7 @@ public enum AudioFocusEvent: Equatable {
     case foregroundEntered
 }
 
-public enum AudioFocusEffect: Equatable {
+enum AudioFocusEffect: Equatable {
     case activateSession
     case deactivateSession
     case playVideo(streamId: Int64)
@@ -59,17 +59,14 @@ public enum AudioFocusEffect: Equatable {
 
 /// Pure audio policy. All play/pause/stop decisions are made here; the player
 /// pool only executes the returned effects.
-public enum AudioFocusReducer {
-    public static func reduce(
+enum AudioFocusReducer {
+    static func reduce(
         state: inout AudioFocusState,
         event: AudioFocusEvent
     ) -> [AudioFocusEffect] {
         switch event {
         case .activateVideo(let streamId):
-            let newOwner = AudioOwner.video(streamId: streamId)
-            if state.owner != newOwner {
-                state.owner = newOwner
-            }
+            state.owner = AudioOwner.video(streamId: streamId)
             return reconcile(state)
 
         case .activateGallery(let streamId, let bgmURL):

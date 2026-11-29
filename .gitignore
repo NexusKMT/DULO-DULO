@@ -5,6 +5,7 @@ DerivedData/
 xcuserdata/
 *.xcarchive
 *.ipa
+Sources/Info.plist
 
 # SPM
 .build/

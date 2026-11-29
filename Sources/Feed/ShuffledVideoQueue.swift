@@ -1,5 +1,3 @@
-import Foundation
-
 /// Each video appears once per round; consecutive rounds never repeat the
 /// boundary video. Port of the Android `ShuffledVideoQueue`.
 final class ShuffledVideoQueue<Random: RandomNumberGenerator> {

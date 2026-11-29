@@ -80,7 +80,7 @@ final class FeedViewModel: ObservableObject {
         let remaining = Array(index.shards[(start + 1)...]) + Array(index.shards[..<start])
         Task { [weak self] in
             for shard in remaining {
-                guard let self, !Task.isCancelled else { return }
+                guard let self else { return }
                 guard let items = try? await self.client.loadShard(shard, baseUrl: baseUrl) else { continue }
                 await MainActor.run {
                     guard !self.mergedShardPaths.contains(shard.p) else { return }
@@ -118,12 +118,10 @@ final class FeedViewModel: ObservableObject {
                 case .notFound:
                     return .notFound
                 case .network, .http, .malformed:
-                    return .transient
+                    return .failed
                 }
-            } catch is CancellationError {
-                return .cancelled
             } catch {
-                return .transient
+                return .failed
             }
         }
         inFlight[id] = InFlight(requestId: requestId, task: task)

@@ -15,7 +15,7 @@ let package = Package(
                 "Feed/ShuffledVideoQueue.swift",
                 "Feed/PrewarmPolicy.swift",
                 // Pure policy, no UIKit dependency: covered by the macOS test loop too.
-                "Player/VideoGravityPolicy.swift",
+                "Player/MediaContentMode.swift",
             ]
         ),
         .testTarget(

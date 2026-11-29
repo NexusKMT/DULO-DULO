@@ -46,11 +46,12 @@ struct ImageSlide: Equatable {
 /// what the deleted server did on the app's behalf.
 struct DouyinClient {
     /// Why a resolve produced no content. Kept this small on purpose: a caller
-    /// either skips the post (`.notFound`) or retries later (everything else).
+    /// either skips the post (`.notFound`) or fails the page until an explicit
+    /// re-resolve (everything else).
     enum Failure: Error, Equatable {
         case notFound
         case network
-        case http(Int)
+        case http
         case malformed
     }
 
@@ -100,7 +101,7 @@ struct DouyinClient {
             throw Failure.network
         }
         guard http.statusCode == 200 else {
-            throw Failure.http(http.statusCode)
+            throw Failure.http
         }
         return data
     }
@@ -438,8 +439,8 @@ private extension KeyedDecodingContainer {
 // both ride along fine behind the open Origin; the "parameter set trips the
 // gate" story that once deleted this whole path was a misattribution.
 //
-// Failure ladder the app can see: `.http(502/504)` — Caddy could not reach
-// douyin; `.notFound` with a 200 and a `status_code != 0` — douyin's own
+// Failure ladder the app can see: `.http` — Caddy could not reach douyin
+// (502/504); `.notFound` with a 200 and a `status_code != 0` — douyin's own
 // "no such aweme" (sc=5 on garbage ids); `.notFound` with a 200 and no
 // `status_code` at all — the soft block, i.e. the profile is being tightened;
 // `.malformed` — not JSON. If the slim profile dies, the fix is a Caddyfile

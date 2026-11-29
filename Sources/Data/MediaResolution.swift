@@ -5,7 +5,8 @@
 enum MediaResolution {
     case ready(ResolvedMedia)
     case notFound
-    /// The wire failed in a way a retry can fix (network, HTTP status, bad payload).
-    case transient
-    case cancelled
+    /// The resolve attempt failed (network, HTTP status, bad payload, or a
+    /// cancelled task). No consumer retries on its own: the page stays black
+    /// until an explicit force re-resolve.
+    case failed
 }

@@ -1,10 +1,6 @@
 import AVFoundation
 import Foundation
 
-#if canImport(UIKit)
-import UIKit
-#endif
-
 /// Industrial-grade Multi-Modal Player Pool adhering to ByteDance (Douyin/TikTok) and Kuaishou feed engineering.
 ///
 /// Hardware Decoders Budget on Apple A9 (iPhone 6s Plus):
@@ -16,25 +12,25 @@ import UIKit
 /// Players are allocated ONCE at startup and NEVER destroyed during scrolling.
 /// Zero mediaserverd IPC allocation churn during cell dequeue, guaranteeing 60fps locked scrolling.
 @MainActor
-public final class FeedPlayerPool {
-    public static let shared = FeedPlayerPool()
+final class FeedPlayerPool {
+    static let shared = FeedPlayerPool()
 
     // MARK: - Video Slot (Hardware VTDecompressionSession)
 
     @MainActor
-    public final class PlayerSlot {
-        public let player = AVPlayer()
+    final class PlayerSlot {
+        let player = AVPlayer()
 
-        public private(set) var currentStreamId: Int64?
-        public private(set) var currentVideoId: String?
-        public private(set) var currentPlayUrl: String?
+        private(set) var currentStreamId: Int64?
+        private(set) var currentVideoId: String?
+        private(set) var currentPlayUrl: String?
 
-        public func setMuted(_ muted: Bool) {
+        func setMuted(_ muted: Bool) {
             player.isMuted = muted
             player.volume = muted ? 0.0 : 1.0
         }
 
-        public init() {
+        init() {
             player.automaticallyWaitsToMinimizeStalling = true
             player.preventsDisplaySleepDuringVideoPlayback = true
             player.actionAtItemEnd = .none
@@ -55,7 +51,7 @@ public final class FeedPlayerPool {
             }
         }
 
-        public func isReusable(streamId: Int64, playUrl: String) -> Bool {
+        func isReusable(streamId: Int64, playUrl: String) -> Bool {
             currentStreamId == streamId
                 && currentPlayUrl == playUrl
                 && player.currentItem != nil
@@ -63,7 +59,7 @@ public final class FeedPlayerPool {
                 && player.error == nil
         }
 
-        public func prepare(
+        func prepare(
             streamId: Int64,
             videoId: String,
             playUrl: String,
@@ -109,15 +105,15 @@ public final class FeedPlayerPool {
             }
         }
 
-        public func play() {
+        func play() {
             player.playImmediately(atRate: 1.0)
         }
 
-        public func pause() {
+        func pause() {
             player.pause()
         }
 
-        public func clear() {
+        func clear() {
             currentStreamId = nil
             currentVideoId = nil
             currentPlayUrl = nil
@@ -129,15 +125,15 @@ public final class FeedPlayerPool {
     // MARK: - Background Audio Player (CoreAudio only, 0 VideoToolbox decoders)
 
     @MainActor
-    public final class BgmAudioPlayer {
+    final class BgmAudioPlayer {
         private let player = AVPlayer()
-        public private(set) var currentUrl: String?
+        private(set) var currentUrl: String?
 
         /// Set by the pool. A queued end notification must only loop while
         /// this gallery still owns audio focus and is allowed to play.
-        public var shouldLoop: (() -> Bool)?
+        var shouldLoop: (() -> Bool)?
 
-        public init() {
+        init() {
             player.automaticallyWaitsToMinimizeStalling = false
             player.actionAtItemEnd = .none
 
@@ -164,7 +160,7 @@ public final class FeedPlayerPool {
             }
         }
 
-        public func play(urlString: String) {
+        func play(urlString: String) {
             if currentUrl == urlString && player.currentItem != nil {
                 player.play()
                 return
@@ -180,11 +176,11 @@ public final class FeedPlayerPool {
             player.play()
         }
 
-        public func pause() {
+        func pause() {
             player.pause()
         }
 
-        public func stop() {
+        func stop() {
             guard currentUrl != nil || player.currentItem != nil else { return }
             player.pause()
             player.replaceCurrentItem(with: nil)
@@ -192,45 +188,40 @@ public final class FeedPlayerPool {
         }
     }
 
-    public let activeSlot = PlayerSlot()
-    public let standbySlot = PlayerSlot()
-    public let bgmPlayer = BgmAudioPlayer()
+    let activeSlot = PlayerSlot()
+    let standbySlot = PlayerSlot()
+    let bgmPlayer = BgmAudioPlayer()
 
     /// Actual implementation state. Never use this as the source of truth for
     /// lifecycle decisions; `audioFocus` is the policy state.
-    public private(set) weak var currentPlayingSlot: PlayerSlot?
+    private(set) weak var currentPlayingSlot: PlayerSlot?
 
     /// The single policy state for video and gallery audio.
     private(set) var audioFocus = AudioFocusState()
 
-    public var audioOwner: AudioOwner { audioFocus.owner }
-    public var shouldPlayAudio: Bool { audioFocus.shouldPlay }
+    var audioOwner: AudioOwner { audioFocus.owner }
+    var shouldPlayAudio: Bool { audioFocus.shouldPlay }
 
     /// Dynamic symmetric 2-decoder allocation adhering to TikTok/Douyin Ping-Pong architecture.
     /// Preserves existing playback session when transitioning between active and prewarm states,
     /// completely eliminating video layer teardown, buffer re-fetches, and black screen flicker.
-    public func acquireSlot(for streamId: Int64, visibleStreamIds: Set<Int64>) -> PlayerSlot {
+    func acquireSlot(for streamId: Int64, visibleStreamIds: Set<Int64>) -> PlayerSlot {
         // 1. If this streamId is already bound to a slot, keep it!
         if activeSlot.currentStreamId == streamId { return activeSlot }
         if standbySlot.currentStreamId == streamId { return standbySlot }
 
         // 2. Otherwise allocate the slot that is NOT currently visible on screen
         let activeInUse = activeSlot.currentStreamId.map { visibleStreamIds.contains($0) } ?? false
-        let standbyInUse = standbySlot.currentStreamId.map { visibleStreamIds.contains($0) } ?? false
 
         if !activeInUse {
             return activeSlot
-        } else if !standbyInUse {
-            return standbySlot
-        } else {
-            return standbySlot
         }
+        return standbySlot
     }
 
     /// Idempotent active-page entry. A role refresh must not pause and replay
     /// the same item just because the cell became visible again.
-    public func ensurePlaying(slot: PlayerSlot, streamId: Int64? = nil) {
-        guard let streamId = streamId ?? slot.currentStreamId else { return }
+    func ensurePlaying(slot: PlayerSlot, streamId: Int64) {
         if audioFocus.owner == .video(streamId: streamId), audioFocus.shouldPlay {
             if currentPlayingSlot === slot {
                 if slot.player.timeControlStatus == .paused {
@@ -252,11 +243,11 @@ public final class FeedPlayerPool {
 
     /// A gallery page owns audio for its stream, with or without BGM. Passing
     /// `nil` is an explicit "this page has no BGM" and stops any leftover track.
-    public func activateGallery(streamId: Int64, bgmURL: URL?) {
+    func activateGallery(streamId: Int64, bgmURL: URL?) {
         applyAudio(.activateGallery(streamId: streamId, bgmURL: bgmURL))
     }
 
-    public func slot(for streamId: Int64) -> PlayerSlot? {
+    func slot(for streamId: Int64) -> PlayerSlot? {
         if activeSlot.currentStreamId == streamId { return activeSlot }
         if standbySlot.currentStreamId == streamId { return standbySlot }
         return nil
@@ -264,7 +255,7 @@ public final class FeedPlayerPool {
 
     private init() {
         #if canImport(AVFAudio)
-        PlayerFactory.configureAudioSession()
+        AudioSessionLifecycle.configureAudioSession()
         #endif
         bgmPlayer.shouldLoop = { [weak self] in
             guard let self else { return false }
@@ -292,10 +283,10 @@ public final class FeedPlayerPool {
     ) {
         switch effect {
         case .activateSession:
-            PlayerFactory.activateAudioSession()
+            AudioSessionLifecycle.activateAudioSession()
 
         case .deactivateSession:
-            PlayerFactory.deactivateAudioSession()
+            AudioSessionLifecycle.deactivateAudioSession()
 
         case .playVideo(let streamId):
             guard audioFocus.owner == .video(streamId: streamId) else { return }
@@ -331,43 +322,43 @@ public final class FeedPlayerPool {
 
     // MARK: - App Interruption & Lock Screen Lifecycle
 
-    public func handlePageChanged() {
+    func handlePageChanged() {
         applyAudio(.pageChanged)
     }
 
-    public func handleAppResignActive() {
+    func handleAppResignActive() {
         applyAudio(.sceneInactive)
     }
 
-    public func handleForegroundEntered() {
+    func handleForegroundEntered() {
         // A real background -> foreground transition is explicit user intent.
         applyAudio(.foregroundEntered)
     }
 
-    public func handleAppBecomeActive() {
+    func handleAppBecomeActive() {
         #if canImport(AVFAudio)
-        PlayerFactory.configureAudioSession()
+        AudioSessionLifecycle.configureAudioSession()
         #endif
         applyAudio(.sceneActive)
         healVideoAfterForeground()
     }
 
-    public func handleAudioInterruptionBegan() {
+    func handleAudioInterruptionBegan() {
         applyAudio(.interruptionBegan)
     }
 
-    public func handleAudioInterruptionEnded(shouldResume: Bool) {
+    func handleAudioInterruptionEnded(shouldResume: Bool) {
         applyAudio(.interruptionEnded(shouldResume: shouldResume))
         if shouldResume {
             healVideoAfterForeground()
         }
     }
 
-    public func handleAudioRouteLost() {
+    func handleAudioRouteLost() {
         applyAudio(.routeLost)
     }
 
-    public func handleAudioRouteAvailable() {
+    func handleAudioRouteAvailable() {
         applyAudio(.routeAvailable)
         if audioFocus.shouldPlay {
             healVideoAfterForeground()

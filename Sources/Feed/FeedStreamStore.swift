@@ -1,11 +1,8 @@
-import Foundation
 import SwiftUI
 
-struct FeedStreamItem: Identifiable {
+struct FeedStreamItem {
     let streamId: Int64
     let video: VideoItem
-
-    var id: Int64 { streamId }
 }
 
 /// Mutable state shared between the vertical pager (UIKit) and the SwiftUI
@@ -28,10 +25,10 @@ final class FeedStreamStore: ObservableObject {
         seed()
     }
 
-    /// Pre-seeds a generous buffer (e.g. 60-100 items) from the cyclic queue.
+    /// Pre-seeds a generous buffer (100 items) from the cyclic queue.
     /// Eliminates all runtime array mutations and UICollectionView insertions during scrolling.
     private func seed() {
-        let initialBatch = min(100, max(40, queue.itemsCount * 5))
+        let initialBatch = 100
         for _ in 0..<initialBatch {
             items.append(FeedStreamItem(streamId: nextStreamId, video: queue.next()))
             nextStreamId += 1

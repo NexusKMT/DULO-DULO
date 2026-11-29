@@ -6,8 +6,8 @@ import UIKit
 
 /// How one piece of media should occupy the feed canvas.
 ///
-/// Contract: `docs/video-layout.md`. Portrait items fill (edges are cropped,
-/// accepted); landscape and square items keep their full frame and letterbox.
+/// Portrait items fill (edges are cropped, accepted); landscape and square
+/// items keep their full frame and letterbox.
 /// Every surface that draws media — video layer, gallery still, live-photo
 /// motion layer — must resolve to the *same* mode for the same item, otherwise
 /// the cross-fade between the still and the motion layer jumps.

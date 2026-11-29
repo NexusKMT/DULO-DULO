@@ -4,18 +4,18 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 
-public final class PlayerLayerContainer: UIView {
-    override public class var layerClass: AnyClass { AVPlayerLayer.self }
-    public var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    public var onReadyForDisplay: (() -> Void)?
+final class PlayerLayerContainer: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    var onReadyForDisplay: (() -> Void)?
     private var readyObserver: NSKeyValueObservation?
 
-    override public init(frame: CGRect) {
+    override init(frame: CGRect) {
         super.init(frame: frame)
         setupLayer()
     }
 
-    required public init?(coder: NSCoder) {
+    required init?(coder: NSCoder) {
         super.init(coder: coder)
         setupLayer()
     }
@@ -23,7 +23,7 @@ public final class PlayerLayerContainer: UIView {
     /// `resizeAspectFill` draws past its own bounds, so the layer clips itself
     /// exactly when the fill policy applies. Every other mode stays unclipped to
     /// keep the current transition behaviour.
-    public func updateClipping(for gravity: AVLayerVideoGravity) {
+    func updateClipping(for gravity: AVLayerVideoGravity) {
         let shouldClip = gravity == .resizeAspectFill
         guard layer.masksToBounds != shouldClip else { return }
         CATransaction.begin()
@@ -60,7 +60,7 @@ public final class PlayerLayerContainer: UIView {
         }
     }
 
-    override public func layoutSubviews() {
+    override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -68,7 +68,7 @@ public final class PlayerLayerContainer: UIView {
         CATransaction.commit()
     }
 
-    override public func didMoveToWindow() {
+    override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
             CATransaction.begin()

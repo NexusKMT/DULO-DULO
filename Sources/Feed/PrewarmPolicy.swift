@@ -1,7 +1,5 @@
-import Foundation
-
 /// Which neighbour the pager should keep prepared.
-public enum PrewarmDirection: String, Equatable {
+enum PrewarmDirection: String, Equatable {
     case next
     case previous
 }
@@ -10,13 +8,13 @@ public enum PrewarmDirection: String, Equatable {
 /// settled page; the target only flips after the user has moved a meaningful
 /// fraction of a page in the opposite direction. A micro-drag around the
 /// rest point therefore cannot alternate between N-1 and N+1.
-public enum PrewarmPolicy {
+enum PrewarmPolicy {
     /// Fractions of a page. 0.25 on a 6s Plus is roughly 184 pt.
-    public static let enterThreshold: Double = 0.25
+    static let enterThreshold: Double = 0.25
 
     /// Returns the direction that should stay prepared after moving
     /// `deltaPages` from the anchor page (negative = toward the previous page).
-    public static func direction(
+    static func direction(
         current: PrewarmDirection,
         deltaPages: Double
     ) -> PrewarmDirection {
@@ -29,7 +27,7 @@ public enum PrewarmPolicy {
     }
 
     /// The neighbour index for the anchor, or nil at the ends of the feed.
-    public static func targetIndex(
+    static func targetIndex(
         anchor: Int,
         direction: PrewarmDirection,
         count: Int
@@ -42,12 +40,12 @@ public enum PrewarmPolicy {
 
 /// The role a visible cell should currently have. Applying the same role twice
 /// must be a no-op so scroll callbacks cannot thrash the player pool.
-public enum CellRole: Equatable {
+enum CellRole: Equatable {
     case active
     case prewarm
     case none
 
-    public static func of(
+    static func of(
         streamId: Int64,
         active: Int64,
         prewarm: Int64?

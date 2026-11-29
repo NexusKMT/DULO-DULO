@@ -7,7 +7,7 @@ import Foundation
 /// but activation is deliberately deferred until audio actually starts. Apple
 /// recommends this to avoid interrupting other apps' background audio merely
 /// because Dulo was opened.
-enum PlayerFactory {
+enum AudioSessionLifecycle {
     private static var isConfigured = false
     private static var isActive = false
 
@@ -21,7 +21,7 @@ enum PlayerFactory {
             try session.setCategory(.playback, mode: .moviePlayback)
             isConfigured = true
         } catch {
-            NSLog("[PlayerFactory] Failed to configure AVAudioSession: %@", error.localizedDescription)
+            NSLog("[AudioSessionLifecycle] Failed to configure AVAudioSession: %@", error.localizedDescription)
         }
         #endif
     }
@@ -36,7 +36,7 @@ enum PlayerFactory {
             try AVAudioSession.sharedInstance().setActive(true)
             isActive = true
         } catch {
-            NSLog("[PlayerFactory] Failed to activate AVAudioSession: %@", error.localizedDescription)
+            NSLog("[AudioSessionLifecycle] Failed to activate AVAudioSession: %@", error.localizedDescription)
         }
         #endif
     }
@@ -53,7 +53,7 @@ enum PlayerFactory {
             )
             isActive = false
         } catch {
-            NSLog("[PlayerFactory] Failed to deactivate AVAudioSession: %@", error.localizedDescription)
+            NSLog("[AudioSessionLifecycle] Failed to deactivate AVAudioSession: %@", error.localizedDescription)
         }
         #endif
     }

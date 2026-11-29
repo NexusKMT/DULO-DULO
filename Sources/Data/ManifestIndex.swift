@@ -1,5 +1,3 @@
-import Foundation
-
 /// `GET /manifest.index.json` — the sharded feed's table of contents.
 ///
 /// The single `manifest.json` is 6.8 MB / 28,287 items and had to be decoded
@@ -25,7 +23,7 @@ struct ShardRef: Decodable {
 struct ManifestItem: Decodable {
     let title: String
     let id: String
-    /// width / height, written by `build_manifest.py`; nil for 图文 and older catalogs.
+    /// width / height, written by `build_shards.py`; nil for 图文 and older catalogs.
     let ar: Double?
 
     init(from decoder: Decoder) throws {

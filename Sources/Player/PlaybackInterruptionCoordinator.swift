@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(AVFoundation)
-import AVFoundation
-#endif
 #if canImport(AVFAudio)
 import AVFAudio
 #endif
@@ -13,10 +10,10 @@ import UIKit
 /// focus reducer. It keeps no independent pause truth of its own; all decisions
 /// live in `AudioFocusState` inside `FeedPlayerPool`.
 @MainActor
-public final class PlaybackInterruptionCoordinator {
-    public static let shared = PlaybackInterruptionCoordinator()
+final class PlaybackInterruptionCoordinator {
+    static let shared = PlaybackInterruptionCoordinator()
 
-    public init() {
+    init() {
         setupObservers()
     }
 
@@ -84,23 +81,22 @@ public final class PlaybackInterruptionCoordinator {
 
     // MARK: - Interruption Handlers
 
-    public func handleAppResignActive() {
+    func handleAppResignActive() {
         FeedPlayerPool.shared.handleAppResignActive()
     }
 
-    public func handleAppWillEnterForeground() {
+    func handleAppWillEnterForeground() {
         FeedPlayerPool.shared.handleForegroundEntered()
     }
 
-    public func handleAppBecomeActive() {
+    func handleAppBecomeActive() {
         // sceneActive clears only the scene reason. Sticky interruption and
-        // route reasons are cleared by willEnterForeground or a page change;
-        // `.user` still requires an explicit play in all cases.
+        // route reasons are cleared by willEnterForeground or a page change.
         FeedPlayerPool.shared.handleAppBecomeActive()
     }
 
     #if canImport(AVFAudio)
-    public func handleAudioInterruption(notification: Notification) {
+    func handleAudioInterruption(notification: Notification) {
         guard let userInfo = notification.userInfo,
               let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt else {
             return
@@ -130,7 +126,7 @@ public final class PlaybackInterruptionCoordinator {
         }
     }
 
-    public func handleAudioRouteChange(notification: Notification) {
+    func handleAudioRouteChange(notification: Notification) {
         guard let userInfo = notification.userInfo,
               let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let event = AudioSessionEventMapper.routeChangeEvent(reason: reasonValue) else {

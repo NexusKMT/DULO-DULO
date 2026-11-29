@@ -101,8 +101,8 @@ struct VerticalPager: UIViewControllerRepresentable {
 
     // MARK: - Orthogonal Gesture Pager
 
-    public final class HorizontalPagingCollectionView: UICollectionView {
-        override public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    final class HorizontalPagingCollectionView: UICollectionView {
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard gestureRecognizer === self.panGestureRecognizer else {
                 return super.gestureRecognizerShouldBegin(gestureRecognizer)
             }
@@ -422,9 +422,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             isRecoveringPlayback = false
             appliedRole = nil
 
-            if !currentSlideUrls.isEmpty {
-                currentSlideUrls.removeAll()
-            }
+            currentSlideUrls.removeAll()
 
             detachPlayer()
             currentItem = nil
@@ -986,7 +984,7 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-            // Nothing to cancel: slide images land in bounded NSCache/disk tiers.
+            // Nothing to cancel: slide images land in a bounded NSCache.
         }
 
         // MARK: - Horizontal Scroll & Sliding Window

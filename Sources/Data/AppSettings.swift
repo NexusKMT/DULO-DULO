@@ -1,5 +1,3 @@
-import Foundation
-
 /// Static shard directory and the /detail/{id} reverse proxy, served by Caddy.
 /// No application server sits behind this.
 enum AppSettings {
