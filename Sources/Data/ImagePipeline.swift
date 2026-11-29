@@ -30,10 +30,9 @@ actor AsyncSemaphore {
     }
 }
 
-/// High-performance multi-tier image pipeline optimized for low-spec iOS devices (Apple A9 / 2GB RAM).
+/// High-performance image pipeline optimized for low-spec iOS devices (Apple A9 / 2GB RAM).
 /// Tier 1: 60 MB `NSCache` of decoded images (main-actor only).
-/// Tier 2: Bounded persistent disk cache (`ImageDiskCache`).
-/// Tier 3: Network fetch + ImageIO downsampling on a detached task.
+/// Tier 2: Network fetch + ImageIO downsampling on a detached task.
 ///
 /// All disk I/O and ImageIO work runs off the main actor. Earlier versions
 /// created an unstructured `Task` from this `@MainActor` class, which inherited
@@ -73,7 +72,7 @@ final class ImagePipeline {
 
     // MARK: - Multi-Tier Loading Pipeline
 
-    /// Retrieves an image: L1 RAM -> L2 Disk -> Network -> downsampled decode.
+    /// Retrieves an image: L1 RAM -> network fetch -> downsampled decode.
     func loadImage(for url: URL) async -> UIImage? {
         if let cached = cachedImage(for: url) {
             return cached
@@ -84,30 +83,21 @@ final class ImagePipeline {
         }
 
         let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
-            // L2 disk cache read.
-            var rawData = ImageDiskCache.shared.data(for: url)
-
-            // L3 network fetch.
-            if rawData == nil {
-                do {
-                    let request = URLRequest(
-                        url: url,
-                        cachePolicy: .reloadIgnoringLocalCacheData,
-                        timeoutInterval: 15
-                    )
-                    let (data, response) = try await URLSession.shared.data(for: request)
-                    if let http = response as? HTTPURLResponse,
-                       http.statusCode == 200,
-                       !data.isEmpty {
-                        rawData = data
-                        ImageDiskCache.shared.store(data: data, for: url)
-                    }
-                } catch {
-                    return nil
-                }
+            let rawData: Data
+            do {
+                let request = URLRequest(
+                    url: url,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: 15
+                )
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse,
+                      http.statusCode == 200,
+                      !data.isEmpty else { return nil }
+                rawData = data
+            } catch {
+                return nil
             }
-
-            guard let data = rawData else { return nil }
 
             await ImagePipeline.decodeSemaphore.wait()
             defer {

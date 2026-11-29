@@ -1,6 +1,6 @@
 # Dulo iOS
 
-SwiftUI 全量重写的 Dulo iOS 客户端（Android 版：`dev.dulo.player`）。纵向无限信息流。应用服务端已不存在：只剩 nec 上一个 Caddy 站点——静态目录分片与 `/detail/{id}` 反代，访问日志兼做遗留写入面。面向 TrollStore 侧载分发，不做 App Store 上架。
+SwiftUI 全量重写的 Dulo iOS 客户端（Android 版：`dev.dulo.player`）。纵向无限信息流。应用服务端已不存在：只剩 nec 上一个 Caddy 站点——静态目录分片与 `/detail/{id}` 反代，访问日志是唯一观测面。面向 TrollStore 侧载分发，不做 App Store 上架。
 
 ## 架构
 
