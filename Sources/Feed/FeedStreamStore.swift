@@ -9,8 +9,6 @@ struct FeedStreamItem {
 final class FeedStreamStore: ObservableObject {
     @Published private(set) var items: [FeedStreamItem] = []
     @Published var activeStreamId: Int64 = 0
-    var prewarmStreamId: Int64? = nil
-    var visibleStreamIds: Set<Int64> = []
 
     private let queue: ShuffledVideoQueue<SystemRandomNumberGenerator>
     private var nextStreamId: Int64 = 0
@@ -29,10 +27,6 @@ final class FeedStreamStore: ObservableObject {
         }
         if let first = items.first {
             activeStreamId = first.streamId
-            visibleStreamIds = [first.streamId]
-        }
-        if items.count > 1 {
-            prewarmStreamId = items[1].streamId
         }
     }
 

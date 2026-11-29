@@ -10,7 +10,6 @@ let package = Package(
             sources: [
                 "Data",
                 "Feed/ShuffledVideoQueue.swift",
-                "Feed/PrewarmPolicy.swift",
                 "Player/MediaContentMode.swift",
             ]
         ),

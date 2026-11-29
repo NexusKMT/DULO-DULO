@@ -12,6 +12,8 @@ struct MediaClient {
 
     init() {
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 20
         config.httpMaximumConnectionsPerHost = 10
         config.httpShouldSetCookies = false

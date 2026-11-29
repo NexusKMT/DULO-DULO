@@ -218,12 +218,10 @@ struct VerticalPager: UIViewControllerRepresentable {
         func configure(slide: GallerySlide, mode: MediaContentMode) {
             applyContentMode(mode)
             guard let url = URL(string: slide.imageUrl) else { return }
-            currentUrl = url
-
-            if let cached = ImagePipeline.shared.cachedImage(for: url) {
-                coverImageView.image = cached
-                return
+            if currentUrl != url {
+                coverImageView.image = nil
             }
+            currentUrl = url
 
             imageLoadTask?.cancel()
             imageLoadTask = Task { @MainActor [weak self] in
@@ -236,7 +234,7 @@ struct VerticalPager: UIViewControllerRepresentable {
     }
 
 
-    final class FeedVideoCell: UICollectionViewCell, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching {
+    final class FeedVideoCell: UICollectionViewCell, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
         static let reuseId = "FeedVideoCell"
 
         let singlePlayerView = PlayerLayerContainer()
@@ -252,7 +250,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var cellMode: CellMode = .unconfigured
 
         private(set) var currentItem: FeedStreamItem?
-        private(set) var resolvedPlayUrl: String?
         private var currentTask: Task<Void, Never>?
         private weak var attachedSlot: FeedPlayerPool.PlayerSlot?
         private var currentViewModel: FeedViewModel?
@@ -269,10 +266,8 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var isRecoveringPlayback = false
         private var playbackRecoveryAttempts = 0
         private static let maxPlaybackRecoveryAttempts = 2
-        private(set) var appliedRole: CellRole?
 
         private var currentSlides: [GallerySlide] = []
-        private var currentSlideUrls: [URL] = []
         private var currentSlideIndex: Int = 0
         private var isReconfiguring = false
         private var currentBgmUrl: String?
@@ -326,7 +321,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             cv.isDirectionalLockEnabled = true
             cv.dataSource = self
             cv.delegate = self
-            cv.prefetchDataSource = self
             cv.register(GallerySlideCell.self, forCellWithReuseIdentifier: GallerySlideCell.reuseId)
             cv.isHidden = true
             contentView.addSubview(cv)
@@ -361,13 +355,9 @@ struct VerticalPager: UIViewControllerRepresentable {
             currentViewModel = nil
             currentStore = nil
             isRecoveringPlayback = false
-            appliedRole = nil
 
-            currentSlideUrls.removeAll()
-
-            detachPlayer()
+            deactivate()
             currentItem = nil
-            resolvedPlayUrl = nil
             currentBgmUrl = nil
             cellMode = .unconfigured
 
@@ -389,6 +379,15 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.playerLayer.player = nil
             singlePlayerView.alpha = 0.0
             singlePlayerView.onReadyForDisplay = nil
+        }
+
+        func deactivate() {
+            motionDebounceTask?.cancel()
+            if let cv = horizontalCollectionView,
+               let cell = cv.cellForItem(at: IndexPath(item: currentSlideIndex, section: 0)) as? GallerySlideCell {
+                cell.detachMotion()
+            }
+            detachPlayer()
         }
 
 
@@ -558,7 +557,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             }
             clearItemObservers()
             isRecoveringPlayback = false
-            appliedRole = nil
             let streamId = item.streamId
             let video = item.video
 
@@ -573,8 +571,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 case .video(let playUrl):
                     self.cellMode = .video(playUrl: playUrl)
                     self.currentSlides = []
-                    self.currentSlideUrls = []
-                    self.resolvedPlayUrl = playUrl
                     self.currentBgmUrl = nil
 
                     self.horizontalCollectionView?.isHidden = true
@@ -588,8 +584,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                     let effectiveSlides = slides
                     self.cellMode = .gallery(slides: effectiveSlides, bgmUrl: music)
                     self.currentSlides = effectiveSlides
-                    self.currentSlideUrls = effectiveSlides.compactMap { URL(string: $0.imageUrl) }
-                    self.resolvedPlayUrl = nil
                     self.currentBgmUrl = music
 
                     let (_, galleryCv) = self.ensureGalleryViews()
@@ -674,7 +668,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 switch result {
                 case .ready(let media):
                     if case .video(let playUrl) = media {
-                        self.resolvedPlayUrl = playUrl
                         self.cellMode = .video(playUrl: playUrl)
                         self.refreshPlayback(store: store)
                     }
@@ -689,92 +682,45 @@ struct VerticalPager: UIViewControllerRepresentable {
         func refreshPlayback(store: FeedStreamStore) {
             guard let item = currentItem else { return }
             applyContentMode()
-            let role = CellRole.of(
-                streamId: item.streamId,
-                active: store.activeStreamId,
-                prewarm: store.prewarmStreamId
-            )
-            applyRole(role, store: store)
+            if store.activeStreamId == item.streamId {
+                applyActive()
+            } else {
+                deactivate()
+            }
         }
 
-        func applyRole(_ role: CellRole, store: FeedStreamStore) {
+        private func applyActive() {
             guard let item = currentItem else { return }
             applyContentMode()
 
             switch cellMode {
             case .video(let playUrl):
-                switch role {
-                case .active:
-                    let slot = FeedPlayerPool.shared.acquireSlot(
-                        for: item.streamId,
-                        visibleStreamIds: store.visibleStreamIds
+                let slot = FeedPlayerPool.shared.activeSlot
+                if slot.isReusable(streamId: item.streamId, playUrl: playUrl) {
+                    slot.setMuted(false)
+                } else {
+                    slot.prepare(
+                        streamId: item.streamId,
+                        videoId: item.video.id,
+                        playUrl: playUrl,
+                        isMuted: false,
+                        autoplay: false
                     )
-                    if slot.isReusable(streamId: item.streamId, playUrl: playUrl) {
-                        slot.setMuted(false)
-                    } else {
-                        slot.prepare(
-                            streamId: item.streamId,
-                            videoId: item.video.id,
-                            playUrl: playUrl,
-                            isMuted: false,
-                            autoplay: false
-                        )
-                    }
-                    attach(slot: slot)
-                    FeedPlayerPool.shared.ensurePlaying(slot: slot, streamId: item.streamId)
-
-                case .prewarm:
-                    let slot = FeedPlayerPool.shared.acquireSlot(
-                        for: item.streamId,
-                        visibleStreamIds: store.visibleStreamIds
-                    )
-                    if slot.isReusable(streamId: item.streamId, playUrl: playUrl) {
-                        slot.setMuted(true)
-                        slot.pause()
-                    } else {
-                        slot.prepare(
-                            streamId: item.streamId,
-                            videoId: item.video.id,
-                            playUrl: playUrl,
-                            isMuted: true,
-                            autoplay: false
-                        )
-                    }
-                    attach(slot: slot)
-
-                case .none:
-                    if attachedSlot != nil || singlePlayerView.playerLayer.player != nil {
-                        detachPlayer()
-                    }
                 }
+                attach(slot: slot)
+                FeedPlayerPool.shared.ensurePlaying(slot: slot, streamId: item.streamId)
 
             case .gallery:
-                switch role {
-                case .active:
-                    FeedPlayerPool.shared.activateGallery(
-                        streamId: item.streamId,
-                        bgmURL: currentBgmUrl.flatMap(URL.init(string:))
-                    )
-                    scheduleMotionPlay(at: currentSlideIndex)
-                case .prewarm:
-                    if let first = currentSlideUrls.first {
-                        ImagePipeline.shared.prefetch(urls: [first])
-                    }
-                case .none:
-                    motionDebounceTask?.cancel()
-                    if let cv = horizontalCollectionView,
-                       let cell = cv.cellForItem(at: IndexPath(item: currentSlideIndex, section: 0)) as? GallerySlideCell {
-                        cell.detachMotion()
-                    }
-                }
+                FeedPlayerPool.shared.activateGallery(
+                    streamId: item.streamId,
+                    bgmURL: currentBgmUrl.flatMap(URL.init(string:))
+                )
+                scheduleMotionPlay(at: currentSlideIndex)
 
             case .unconfigured:
                 break
             }
-
-            appliedRole = role
         }
-
 
         private func scheduleMotionPlay(at index: Int) {
             motionDebounceTask?.cancel()
@@ -798,10 +744,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                 let indexPath = IndexPath(item: index, section: 0)
                 guard let cell = cv.cellForItem(at: indexPath) as? GallerySlideCell else { return }
 
-                let slot = FeedPlayerPool.shared.acquireSlot(
-                    for: self.currentItem?.streamId ?? 0,
-                    visibleStreamIds: [self.currentItem?.streamId ?? 0]
-                )
+                let slot = FeedPlayerPool.shared.activeSlot
                 let slideKey = "\(self.currentItem?.video.id ?? "feed")_\(slide.id)"
                 let mode = self.contentMode(for: slide)
                 slot.prepare(
@@ -835,18 +778,6 @@ struct VerticalPager: UIViewControllerRepresentable {
             collectionView.bounds.size
         }
 
-        func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-            let urls = indexPaths.compactMap { idx -> URL? in
-                guard idx.item < currentSlideUrls.count else { return nil }
-                return currentSlideUrls[idx.item]
-            }
-            ImagePipeline.shared.prefetch(urls: urls)
-        }
-
-        func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-        }
-
-
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !isReconfiguring else { return }
             let width = scrollView.bounds.width
@@ -858,10 +789,6 @@ struct VerticalPager: UIViewControllerRepresentable {
                 applyContentModeToGallerySlides()
                 FeedPlayerPool.shared.activeSlot.clear()
 
-                let next = newIndex + 1
-                if next < currentSlideUrls.count {
-                    ImagePipeline.shared.prefetch(urls: [currentSlideUrls[next]])
-                }
             }
         }
 
@@ -883,9 +810,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         var store: FeedStreamStore
         var viewModel: FeedViewModel
         weak var controller: FeedCollectionViewController?
-
-        private var prewarmAnchorIndex = 0
-        private var prewarmDirection: PrewarmDirection = .next
 
         init(store: FeedStreamStore, viewModel: FeedViewModel) {
             self.store = store
@@ -928,105 +852,20 @@ struct VerticalPager: UIViewControllerRepresentable {
             didEndDisplaying cell: UICollectionViewCell,
             forItemAt indexPath: IndexPath
         ) {
-            guard let feedCell = cell as? FeedVideoCell else { return }
-            if feedCell.currentItem?.streamId == store.prewarmStreamId {
-                return
-            }
-            feedCell.detachPlayer()
+            (cell as? FeedVideoCell)?.deactivate()
         }
 
 
-        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-            guard !store.items.isEmpty else { return }
-            let pageHeight = scrollView.bounds.height
-            guard pageHeight > 0 else { return }
-            let offsetY = scrollView.contentOffset.y
-            if let activeIndex = store.items.firstIndex(where: { $0.streamId == store.activeStreamId }) {
-                prewarmAnchorIndex = activeIndex
-            } else {
-                prewarmAnchorIndex = max(0, min(store.items.count - 1, Int(round(offsetY / pageHeight))))
+        private func refreshVisiblePlayback() {
+            guard let collectionView = controller?.collectionView else { return }
+            for cell in collectionView.visibleCells.compactMap({ $0 as? FeedVideoCell }) {
+                cell.refreshPlayback(store: store)
             }
-            prewarmDirection = .next
-        }
-
-        func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard !store.items.isEmpty else { return }
-            let pageHeight = scrollView.bounds.height
-            guard pageHeight > 0 else { return }
-            let offsetY = scrollView.contentOffset.y
-
-            let topIndex = max(0, Int(floor(offsetY / pageHeight)))
-            let bottomIndex = min(store.items.count - 1, Int(floor((offsetY + pageHeight - 1.0) / pageHeight)))
-            var visibleIds: Set<Int64> = []
-            if topIndex <= bottomIndex && topIndex >= 0 && bottomIndex < store.items.count {
-                for i in topIndex...bottomIndex {
-                    visibleIds.insert(store.items[i].streamId)
-                }
-            }
-            if store.visibleStreamIds != visibleIds {
-                store.visibleStreamIds = visibleIds
-            }
-
-            updateStickyPrewarm(offsetY: offsetY, pageHeight: pageHeight)
-        }
-
-        private func updateStickyPrewarm(offsetY: CGFloat, pageHeight: CGFloat) {
-            let deltaPages = Double(offsetY / pageHeight) - Double(prewarmAnchorIndex)
-            prewarmDirection = PrewarmPolicy.direction(current: prewarmDirection, deltaPages: deltaPages)
-            let targetIndex = PrewarmPolicy.targetIndex(
-                anchor: prewarmAnchorIndex,
-                direction: prewarmDirection,
-                count: store.items.count
-            )
-            let newPrewarm = targetIndex.map { store.items[$0].streamId }
-            if store.prewarmStreamId != newPrewarm {
-                store.prewarmStreamId = newPrewarm
-            }
-            applyRolesIfChanged()
-        }
-
-        func scrollViewWillEndDragging(
-            _ scrollView: UIScrollView,
-            withVelocity velocity: CGPoint,
-            targetContentOffset: UnsafeMutablePointer<CGPoint>
-        ) {
-            guard !store.items.isEmpty else { return }
-            let pageHeight = scrollView.bounds.height
-            guard pageHeight > 0 else { return }
-            let targetIndex = max(0, min(store.items.count - 1, Int(round(targetContentOffset.pointee.y / pageHeight))))
-            guard targetIndex >= 0 && targetIndex < store.items.count else { return }
-
-            let newDirection: PrewarmDirection = targetIndex < prewarmAnchorIndex ? .previous : .next
-            prewarmDirection = newDirection
-            let target = PrewarmPolicy.targetIndex(
-                anchor: prewarmAnchorIndex,
-                direction: newDirection,
-                count: store.items.count
-            )
-            let newPrewarm = target.map { store.items[$0].streamId }
-            if store.prewarmStreamId != newPrewarm {
-                store.prewarmStreamId = newPrewarm
-            }
-            applyRolesIfChanged()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             if !decelerate {
                 confirmSettledPage(scrollView)
-            }
-        }
-
-        func applyRolesIfChanged() {
-            guard let collectionView = controller?.collectionView else { return }
-            for cell in collectionView.visibleCells.compactMap({ $0 as? FeedVideoCell }) {
-                guard let item = cell.currentItem else { continue }
-                let role = CellRole.of(
-                    streamId: item.streamId,
-                    active: store.activeStreamId,
-                    prewarm: store.prewarmStreamId
-                )
-                guard cell.appliedRole != role else { continue }
-                cell.applyRole(role, store: store)
             }
         }
 
@@ -1046,17 +885,8 @@ struct VerticalPager: UIViewControllerRepresentable {
                 store.activeStreamId = targetId
                 FeedPlayerPool.shared.handlePageChanged()
             }
-            store.visibleStreamIds = [targetId]
-            let nextIndex = index + 1
-            let nextPrewarm = (nextIndex < store.items.count) ? store.items[nextIndex].streamId : nil
-            prewarmAnchorIndex = index
-            prewarmDirection = .next
-            if store.prewarmStreamId != nextPrewarm {
-                store.prewarmStreamId = nextPrewarm
-            }
-
             store.appendNextIfNeeded(near: index)
-            applyRolesIfChanged()
+            refreshVisiblePlayback()
         }
     }
 }

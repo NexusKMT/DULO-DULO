@@ -174,42 +174,12 @@ final class FeedPlayerPool {
     }
 
     let activeSlot = PlayerSlot()
-    let standbySlot = PlayerSlot()
     let bgmPlayer = BgmAudioPlayer()
-
-    private(set) weak var currentPlayingSlot: PlayerSlot?
 
     private(set) var audioFocus = AudioFocusState()
 
-    var audioOwner: AudioOwner { audioFocus.owner }
-    var shouldPlayAudio: Bool { audioFocus.shouldPlay }
-
-    func acquireSlot(for streamId: Int64, visibleStreamIds: Set<Int64>) -> PlayerSlot {
-        if activeSlot.currentStreamId == streamId { return activeSlot }
-        if standbySlot.currentStreamId == streamId { return standbySlot }
-
-        let activeInUse = activeSlot.currentStreamId.map { visibleStreamIds.contains($0) } ?? false
-
-        if !activeInUse {
-            return activeSlot
-        }
-        return standbySlot
-    }
-
     func ensurePlaying(slot: PlayerSlot, streamId: Int64) {
         if audioFocus.owner == .video(streamId: streamId), audioFocus.shouldPlay {
-            if currentPlayingSlot === slot {
-                if slot.player.timeControlStatus == .paused {
-                    slot.play()
-                }
-                return
-            }
-            if slot === activeSlot {
-                standbySlot.pause()
-            } else {
-                activeSlot.pause()
-            }
-            currentPlayingSlot = slot
             slot.play()
             return
         }
@@ -221,9 +191,7 @@ final class FeedPlayerPool {
     }
 
     func slot(for streamId: Int64) -> PlayerSlot? {
-        if activeSlot.currentStreamId == streamId { return activeSlot }
-        if standbySlot.currentStreamId == streamId { return standbySlot }
-        return nil
+        activeSlot.currentStreamId == streamId ? activeSlot : nil
     }
 
     private init() {
@@ -262,26 +230,16 @@ final class FeedPlayerPool {
 
         case .playVideo(let streamId):
             guard audioFocus.owner == .video(streamId: streamId) else { return }
-            guard let slot = slot(for: streamId) ?? preferredSlot else { return }
-            if slot === activeSlot {
-                standbySlot.pause()
-            } else {
-                activeSlot.pause()
-            }
-            currentPlayingSlot = slot
+            guard let slot = preferredSlot ?? (activeSlot.currentStreamId == streamId ? activeSlot : nil) else { return }
             slot.play()
 
         case .pauseVideo:
             activeSlot.pause()
-            standbySlot.pause()
-            currentPlayingSlot = nil
 
         case .playBGM(let streamId, let url):
             guard case .gallery(let ownerStreamId, _) = audioFocus.owner,
                   ownerStreamId == streamId else { return }
-            currentPlayingSlot = nil
             activeSlot.pause()
-            standbySlot.pause()
             bgmPlayer.play(urlString: url.absoluteString)
 
         case .pauseBGM:
@@ -339,7 +297,6 @@ final class FeedPlayerPool {
         guard case .video(let streamId) = audioFocus.owner,
               let slot = slot(for: streamId) else {
             healFailedVideo(activeSlot)
-            healFailedVideo(standbySlot)
             return
         }
 
@@ -359,7 +316,7 @@ final class FeedPlayerPool {
             slot.play()
         }
 
-        healFailedVideo(slot === activeSlot ? standbySlot : activeSlot)
+        healFailedVideo(activeSlot)
     }
 
     private func healFailedVideo(_ slot: PlayerSlot) {
@@ -375,13 +332,5 @@ final class FeedPlayerPool {
             playUrl: url,
             autoplay: false
         )
-    }
-
-    func resetAudioFocusForTesting() {
-        audioFocus = AudioFocusState()
-        activeSlot.clear()
-        standbySlot.clear()
-        bgmPlayer.stop()
-        currentPlayingSlot = nil
     }
 }
