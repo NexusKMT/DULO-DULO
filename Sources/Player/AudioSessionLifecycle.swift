@@ -3,7 +3,6 @@ import Foundation
 
 enum AudioSessionLifecycle {
     private static var isConfigured = false
-    private static var isActive = false
 
     static func configureAudioSession() {
         #if canImport(AVFAudio)
@@ -23,7 +22,6 @@ enum AudioSessionLifecycle {
         configureAudioSession()
         do {
             try AVAudioSession.sharedInstance().setActive(true)
-            isActive = true
         } catch {
             NSLog("[AudioSessionLifecycle] Failed to activate AVAudioSession: %@", error.localizedDescription)
         }
@@ -32,13 +30,11 @@ enum AudioSessionLifecycle {
 
     static func deactivateAudioSession() {
         #if canImport(AVFAudio)
-        guard isActive else { return }
         do {
             try AVAudioSession.sharedInstance().setActive(
                 false,
                 options: .notifyOthersOnDeactivation
             )
-            isActive = false
         } catch {
             NSLog("[AudioSessionLifecycle] Failed to deactivate AVAudioSession: %@", error.localizedDescription)
         }

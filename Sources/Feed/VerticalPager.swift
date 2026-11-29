@@ -185,9 +185,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             return motionPlayerView.playerLayer.isReadyForDisplay
         }
 
-        func attachMotion(slot: FeedPlayerPool.PlayerSlot, mode: MediaContentMode) {
+        func attachMotion(player: AVPlayer, mode: MediaContentMode) {
             applyContentMode(mode)
-            let player = slot.player
             if motionPlayerView.playerLayer.player !== player {
                 motionPlayerView.playerLayer.player = player
                 motionReadyItem = nil
@@ -271,6 +270,9 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var currentSlideIndex: Int = 0
         private var isReconfiguring = false
         private var currentBgmUrl: String?
+        private let motionPlayer = AVPlayer()
+        private var motionEndObserver: NSObjectProtocol?
+        private var currentMotionUrl: String?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -297,6 +299,35 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.alpha = 0.0
             singlePlayerView.clipsToBounds = false
             contentView.addSubview(singlePlayerView)
+
+            motionPlayer.isMuted = true
+            motionPlayer.volume = 0.0
+            motionPlayer.actionAtItemEnd = .none
+            motionEndObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self,
+                          let item = self.motionPlayer.currentItem,
+                          (notification.object as? AVPlayerItem) === item,
+                          self.motionPlayer.timeControlStatus != .paused else { return }
+                    self.motionPlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.motionPlayer.timeControlStatus != .paused else { return }
+                            self.motionPlayer.play()
+                        }
+                    }
+                }
+            }
+        }
+
+        deinit {
+            if let motionEndObserver {
+                NotificationCenter.default.removeObserver(motionEndObserver)
+            }
         }
 
         @discardableResult
@@ -383,11 +414,37 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         func deactivate() {
             motionDebounceTask?.cancel()
+            stopMotion()
             if let cv = horizontalCollectionView,
                let cell = cv.cellForItem(at: IndexPath(item: currentSlideIndex, section: 0)) as? GallerySlideCell {
                 cell.detachMotion()
             }
             detachPlayer()
+        }
+
+        private func playMotion(url: String) {
+            if currentMotionUrl == url,
+               let item = motionPlayer.currentItem,
+               item.status != .failed {
+                motionPlayer.play()
+                return
+            }
+
+            stopMotion()
+            guard let url = URL(string: url) else { return }
+            currentMotionUrl = url.absoluteString
+
+            let asset = AVURLAsset(url: url)
+            let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 2.0
+            motionPlayer.replaceCurrentItem(with: item)
+            motionPlayer.play()
+        }
+
+        private func stopMotion() {
+            currentMotionUrl = nil
+            motionPlayer.pause()
+            motionPlayer.replaceCurrentItem(with: nil)
         }
 
 
@@ -546,6 +603,7 @@ struct VerticalPager: UIViewControllerRepresentable {
             if currentItem?.streamId != item.streamId {
                 clearReadyState()
                 playbackRecoveryAttempts = 0
+                stopMotion()
             }
             currentItem = item
             currentViewModel = viewModel
@@ -696,23 +754,14 @@ struct VerticalPager: UIViewControllerRepresentable {
             switch cellMode {
             case .video(let playUrl):
                 let slot = FeedPlayerPool.shared.activeSlot
-                if slot.isReusable(streamId: item.streamId, playUrl: playUrl) {
-                    slot.setMuted(false)
-                } else {
-                    slot.prepare(
-                        streamId: item.streamId,
-                        videoId: item.video.id,
-                        playUrl: playUrl,
-                        isMuted: false,
-                        autoplay: false
-                    )
+                if !slot.isReusable(streamId: item.streamId, playUrl: playUrl) {
+                    slot.prepare(streamId: item.streamId, playUrl: playUrl)
                 }
                 attach(slot: slot)
                 FeedPlayerPool.shared.ensurePlaying(slot: slot, streamId: item.streamId)
 
             case .gallery:
                 FeedPlayerPool.shared.activateGallery(
-                    streamId: item.streamId,
                     bgmURL: currentBgmUrl.flatMap(URL.init(string:))
                 )
                 scheduleMotionPlay(at: currentSlideIndex)
@@ -727,11 +776,11 @@ struct VerticalPager: UIViewControllerRepresentable {
             guard index >= 0, index < currentSlides.count else { return }
             let slide = currentSlides[index]
             guard let motionUrl = slide.motionVideoUrl else {
+                stopMotion()
                 if let cv = horizontalCollectionView,
                    let cell = cv.cellForItem(at: IndexPath(item: index, section: 0)) as? GallerySlideCell {
                     cell.detachMotion()
                 }
-                FeedPlayerPool.shared.activeSlot.clear()
                 return
             }
 
@@ -744,18 +793,8 @@ struct VerticalPager: UIViewControllerRepresentable {
                 let indexPath = IndexPath(item: index, section: 0)
                 guard let cell = cv.cellForItem(at: indexPath) as? GallerySlideCell else { return }
 
-                let slot = FeedPlayerPool.shared.activeSlot
-                let slideKey = "\(self.currentItem?.video.id ?? "feed")_\(slide.id)"
-                let mode = self.contentMode(for: slide)
-                slot.prepare(
-                    streamId: self.currentItem?.streamId ?? 0,
-                    videoId: slideKey,
-                    playUrl: motionUrl,
-                    isMuted: true,
-                    autoplay: true,
-                    disableAudioTracks: true
-                )
-                cell.attachMotion(slot: slot, mode: mode)
+                self.playMotion(url: motionUrl)
+                cell.attachMotion(player: self.motionPlayer, mode: self.contentMode(for: slide))
             }
         }
 
@@ -785,10 +824,15 @@ struct VerticalPager: UIViewControllerRepresentable {
             let newIndex = Int((scrollView.contentOffset.x + width * 0.5) / width)
 
             if newIndex != currentSlideIndex && newIndex >= 0 && newIndex < currentSlides.count {
+                motionDebounceTask?.cancel()
+                if let cv = horizontalCollectionView {
+                    for cell in cv.visibleCells {
+                        (cell as? GallerySlideCell)?.detachMotion()
+                    }
+                }
+                stopMotion()
                 currentSlideIndex = newIndex
                 applyContentModeToGallerySlides()
-                FeedPlayerPool.shared.activeSlot.clear()
-
             }
         }
 

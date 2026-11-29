@@ -1,6 +1,10 @@
 import AVFoundation
 import Foundation
 
+#if canImport(UIKit)
+import UIKit
+#endif
+
 @MainActor
 final class FeedPlayerPool {
     static let shared = FeedPlayerPool()
@@ -11,13 +15,7 @@ final class FeedPlayerPool {
         let player = AVPlayer()
 
         private(set) var currentStreamId: Int64?
-        private(set) var currentVideoId: String?
         private(set) var currentPlayUrl: String?
-
-        func setMuted(_ muted: Bool) {
-            player.isMuted = muted
-            player.volume = muted ? 0.0 : 1.0
-        }
 
         init() {
             player.automaticallyWaitsToMinimizeStalling = true
@@ -47,50 +45,27 @@ final class FeedPlayerPool {
                 && player.error == nil
         }
 
-        func prepare(
-            streamId: Int64,
-            videoId: String,
-            playUrl: String,
-            isMuted: Bool = false,
-            autoplay: Bool,
-            disableAudioTracks: Bool = false
-        ) {
-            let effectiveMuted = isMuted || disableAudioTracks
-            setMuted(effectiveMuted)
-
+        func prepare(streamId: Int64, playUrl: String) {
             if isReusable(streamId: streamId, playUrl: playUrl) {
-                if autoplay {
-                    player.play()
-                } else {
-                    player.pause()
-                }
                 return
             }
 
-            clear()
             currentStreamId = streamId
-            currentVideoId = videoId
             currentPlayUrl = playUrl
+            player.pause()
 
-            guard let url = URL(string: playUrl) else { return }
+            guard let url = URL(string: playUrl) else {
+                currentStreamId = nil
+                currentPlayUrl = nil
+                player.replaceCurrentItem(with: nil)
+                return
+            }
 
             let asset = AVURLAsset(url: url)
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 2.0
 
-            if disableAudioTracks {
-                for track in item.tracks where track.assetTrack?.mediaType == .audio {
-                    track.isEnabled = false
-                }
-            }
-
             player.replaceCurrentItem(with: item)
-
-            if autoplay {
-                player.play()
-            } else {
-                player.pause()
-            }
         }
 
         func play() {
@@ -100,14 +75,6 @@ final class FeedPlayerPool {
         func pause() {
             player.pause()
         }
-
-        func clear() {
-            currentStreamId = nil
-            currentVideoId = nil
-            currentPlayUrl = nil
-            player.pause()
-            player.replaceCurrentItem(with: nil)
-        }
     }
 
 
@@ -115,8 +82,6 @@ final class FeedPlayerPool {
     final class BgmAudioPlayer {
         private let player = AVPlayer()
         private(set) var currentUrl: String?
-
-        var shouldLoop: (() -> Bool)?
 
         init() {
             player.automaticallyWaitsToMinimizeStalling = false
@@ -130,13 +95,11 @@ final class FeedPlayerPool {
                 MainActor.assumeIsolated {
                     guard let self = self,
                           let currentItem = self.player.currentItem,
-                          (notification.object as? AVPlayerItem) === currentItem else { return }
-                    guard self.shouldLoop?() == true,
+                          (notification.object as? AVPlayerItem) === currentItem,
                           self.player.timeControlStatus != .paused else { return }
                     self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                         Task { @MainActor [weak self] in
                             guard let self = self,
-                                  self.shouldLoop?() == true,
                                   self.player.timeControlStatus != .paused else { return }
                             self.player.play()
                         }
@@ -176,161 +139,49 @@ final class FeedPlayerPool {
     let activeSlot = PlayerSlot()
     let bgmPlayer = BgmAudioPlayer()
 
-    private(set) var audioFocus = AudioFocusState()
-
-    func ensurePlaying(slot: PlayerSlot, streamId: Int64) {
-        if audioFocus.owner == .video(streamId: streamId), audioFocus.shouldPlay {
-            slot.play()
-            return
-        }
-        applyAudio(.activateVideo(streamId: streamId), preferredSlot: slot)
-    }
-
-    func activateGallery(streamId: Int64, bgmURL: URL?) {
-        applyAudio(.activateGallery(streamId: streamId, bgmURL: bgmURL))
-    }
-
-    func slot(for streamId: Int64) -> PlayerSlot? {
-        activeSlot.currentStreamId == streamId ? activeSlot : nil
-    }
+    private var resignObserver: NSObjectProtocol?
 
     private init() {
-        #if canImport(AVFAudio)
         AudioSessionLifecycle.configureAudioSession()
+        #if canImport(UIKit)
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleAppResignActive()
+            }
+        }
         #endif
-        bgmPlayer.shouldLoop = { [weak self] in
-            guard let self else { return false }
-            guard case .gallery = self.audioFocus.owner else { return false }
-            return self.audioFocus.shouldPlay
-        }
-        _ = PlaybackInterruptionCoordinator.shared
     }
 
-
-    private func applyAudio(
-        _ event: AudioFocusEvent,
-        preferredSlot: PlayerSlot? = nil
-    ) {
-        let effects = AudioFocusReducer.reduce(state: &audioFocus, event: event)
-        for effect in effects {
-            performAudio(effect, preferredSlot: preferredSlot)
-        }
+    func ensurePlaying(slot: PlayerSlot, streamId: Int64) {
+        guard slot.currentStreamId == streamId else { return }
+        bgmPlayer.stop()
+        AudioSessionLifecycle.activateAudioSession()
+        slot.play()
     }
 
-    private func performAudio(
-        _ effect: AudioFocusEffect,
-        preferredSlot: PlayerSlot? = nil
-    ) {
-        switch effect {
-        case .activateSession:
-            AudioSessionLifecycle.activateAudioSession()
-
-        case .deactivateSession:
-            AudioSessionLifecycle.deactivateAudioSession()
-
-        case .playVideo(let streamId):
-            guard audioFocus.owner == .video(streamId: streamId) else { return }
-            guard let slot = preferredSlot ?? (activeSlot.currentStreamId == streamId ? activeSlot : nil) else { return }
-            slot.play()
-
-        case .pauseVideo:
-            activeSlot.pause()
-
-        case .playBGM(let streamId, let url):
-            guard case .gallery(let ownerStreamId, _) = audioFocus.owner,
-                  ownerStreamId == streamId else { return }
-            activeSlot.pause()
-            bgmPlayer.play(urlString: url.absoluteString)
-
-        case .pauseBGM:
-            bgmPlayer.pause()
-
-        case .stopBGM:
+    func activateGallery(bgmURL: URL?) {
+        activeSlot.pause()
+        guard let bgmURL else {
             bgmPlayer.stop()
+            AudioSessionLifecycle.deactivateAudioSession()
+            return
         }
+        AudioSessionLifecycle.activateAudioSession()
+        bgmPlayer.play(urlString: bgmURL.absoluteString)
     }
-
 
     func handlePageChanged() {
-        applyAudio(.pageChanged)
+        bgmPlayer.stop()
+        activeSlot.pause()
     }
 
-    func handleAppResignActive() {
-        applyAudio(.sceneInactive)
-    }
-
-    func handleForegroundEntered() {
-        applyAudio(.foregroundEntered)
-    }
-
-    func handleAppBecomeActive() {
-        #if canImport(AVFAudio)
-        AudioSessionLifecycle.configureAudioSession()
-        #endif
-        applyAudio(.sceneActive)
-        healVideoAfterForeground()
-    }
-
-    func handleAudioInterruptionBegan() {
-        applyAudio(.interruptionBegan)
-    }
-
-    func handleAudioInterruptionEnded(shouldResume: Bool) {
-        applyAudio(.interruptionEnded(shouldResume: shouldResume))
-        if shouldResume {
-            healVideoAfterForeground()
-        }
-    }
-
-    func handleAudioRouteLost() {
-        applyAudio(.routeLost)
-    }
-
-    func handleAudioRouteAvailable() {
-        applyAudio(.routeAvailable)
-        if audioFocus.shouldPlay {
-            healVideoAfterForeground()
-        }
-    }
-
-    private func healVideoAfterForeground() {
-        guard case .video(let streamId) = audioFocus.owner,
-              let slot = slot(for: streamId) else {
-            healFailedVideo(activeSlot)
-            return
-        }
-
-        let autoplay = audioFocus.shouldPlay
-        if slot.player.currentItem?.status == .failed || slot.player.error != nil {
-            if let sId = slot.currentStreamId,
-               let vId = slot.currentVideoId,
-               let url = slot.currentPlayUrl {
-                slot.prepare(
-                    streamId: sId,
-                    videoId: vId,
-                    playUrl: url,
-                    autoplay: autoplay
-                )
-            }
-        } else if autoplay {
-            slot.play()
-        }
-
-        healFailedVideo(activeSlot)
-    }
-
-    private func healFailedVideo(_ slot: PlayerSlot) {
-        guard slot.player.currentItem?.status == .failed || slot.player.error != nil else {
-            return
-        }
-        guard let streamId = slot.currentStreamId,
-              let videoId = slot.currentVideoId,
-              let url = slot.currentPlayUrl else { return }
-        slot.prepare(
-            streamId: streamId,
-            videoId: videoId,
-            playUrl: url,
-            autoplay: false
-        )
+    private func handleAppResignActive() {
+        activeSlot.pause()
+        bgmPlayer.pause()
+        AudioSessionLifecycle.deactivateAudioSession()
     }
 }
