@@ -164,10 +164,6 @@ public final class FeedPlayerPool {
             }
         }
 
-        public var isPlaying: Bool {
-            player.timeControlStatus == .playing
-        }
-
         public func play(urlString: String) {
             if currentUrl == urlString && player.currentItem != nil {
                 player.play()
@@ -229,13 +225,6 @@ public final class FeedPlayerPool {
         } else {
             return standbySlot
         }
-    }
-
-    /// Feeds a video page activation into the single audio reducer. The pool
-    /// executes effects; it no longer decides whether BGM or a video wins.
-    public func play(slot: PlayerSlot, streamId: Int64? = nil) {
-        guard let streamId = streamId ?? slot.currentStreamId else { return }
-        applyAudio(.activateVideo(streamId: streamId), preferredSlot: slot)
     }
 
     /// Idempotent active-page entry. A role refresh must not pause and replay

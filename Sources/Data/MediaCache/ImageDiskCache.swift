@@ -51,21 +51,6 @@ public final class ImageDiskCache {
         }
     }
 
-    /// Checks if image data exists on disk.
-    public func contains(url: URL) -> Bool {
-        ioQueue.sync {
-            fileManager.fileExists(atPath: diskPath(for: url).path)
-        }
-    }
-
-    /// Clears all cached disk files.
-    public func clearAll() {
-        ioQueue.sync {
-            try? fileManager.removeItem(at: directory)
-            try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-    }
-
     private func trimIfNeeded() {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
         guard let files = try? fileManager.contentsOfDirectory(

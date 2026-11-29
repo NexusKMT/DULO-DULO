@@ -37,14 +37,3 @@ enum MediaContentMode: Equatable {
     }
     #endif
 }
-
-/// Thin façade kept for call sites that only need the layer gravity.
-enum VideoGravityPolicy {
-    static func mode(forAspectRatio aspectRatio: Double?) -> MediaContentMode {
-        MediaContentMode.resolve(aspectRatio: aspectRatio)
-    }
-
-    static func gravity(forAspectRatio aspectRatio: Double?) -> AVLayerVideoGravity {
-        mode(forAspectRatio: aspectRatio).videoGravity
-    }
-}

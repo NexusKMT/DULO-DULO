@@ -5,7 +5,7 @@ import Foundation
 
 /// Playable content for one Douyin aweme id.
 enum MediaContent: Equatable {
-    case video(url: URL, width: Int, height: Int)
+    case video(url: URL)
 
     /// A 图文 post. `slides` is never empty; `music` is the background track that
     /// loops while the slides show.
@@ -187,11 +187,7 @@ struct DouyinClient {
 
     private static func videoContent(_ video: Video) -> MediaContent? {
         guard let url = playURL(of: video) else { return nil }
-        return .video(
-            url: url,
-            width: video.width ?? 0,
-            height: video.height ?? 0
-        )
+        return .video(url: url)
     }
 
     private static func slide(from image: Image) -> ImageSlide? {
@@ -294,8 +290,6 @@ private struct Aweme: Decodable {
 }
 
 private struct Video: Decodable {
-    let width: Int?
-    let height: Int?
     let bitRate: [BitRate]?
     let playAddr: URLList?
     /// H.264 address. Present on every payload inspected, including the ones whose
@@ -304,15 +298,12 @@ private struct Video: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        width = container.lenientInt(.width)
-        height = container.lenientInt(.height)
         bitRate = try? container.decode([BitRate].self, forKey: .bitRate)
         playAddr = try? container.decode(URLList.self, forKey: .playAddr)
         playAddrH264 = try? container.decode(URLList.self, forKey: .playAddrH264)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case width, height
         case bitRate = "bit_rate"
         case playAddr = "play_addr"
         case playAddrH264 = "play_addr_h264"

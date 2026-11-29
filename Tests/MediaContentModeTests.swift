@@ -167,10 +167,6 @@ final class MediaContentModeTests: XCTestCase {
             let label = Self.label(aspectRatio)
             let mode = MediaContentMode.resolve(aspectRatio: aspectRatio)
 
-            // Façade parity: `VideoGravityPolicy` may not grow a second rule.
-            XCTAssertEqual(VideoGravityPolicy.mode(forAspectRatio: aspectRatio), mode, label)
-            XCTAssertEqual(VideoGravityPolicy.gravity(forAspectRatio: aspectRatio), mode.videoGravity, label)
-
             // Per-mode mapping, written out independently of the implementation.
             switch mode {
             case .fill:
@@ -199,7 +195,7 @@ final class MediaContentModeTests: XCTestCase {
             // The single assertion that catches "someone edited only the image switch".
             XCTAssertEqual(
                 imageContentMode == .scaleAspectFill,
-                VideoGravityPolicy.gravity(forAspectRatio: aspectRatio) == .resizeAspectFill,
+                mode.videoGravity == .resizeAspectFill,
                 "video and image disagreed for \(label)"
             )
             XCTAssertEqual(imageContentMode == .scaleAspectFill, mode.clipsContent, label)
@@ -215,18 +211,15 @@ final class MediaContentModeTests: XCTestCase {
             let mode = MediaContentMode.resolve(aspectRatio: pinned.aspectRatio)
 
             XCTAssertEqual(mode, pinned.expected, label)
-            XCTAssertEqual(VideoGravityPolicy.mode(forAspectRatio: pinned.aspectRatio), pinned.expected, label)
 
             switch pinned.expected {
             case .fill:
-                XCTAssertEqual(VideoGravityPolicy.gravity(forAspectRatio: pinned.aspectRatio), .resizeAspectFill, label)
                 XCTAssertEqual(mode.videoGravity, .resizeAspectFill, label)
                 XCTAssertTrue(mode.clipsContent, label)
                 #if canImport(UIKit)
                 XCTAssertEqual(mode.imageContentMode, .scaleAspectFill, label)
                 #endif
             case .fit:
-                XCTAssertEqual(VideoGravityPolicy.gravity(forAspectRatio: pinned.aspectRatio), .resizeAspect, label)
                 XCTAssertEqual(mode.videoGravity, .resizeAspect, label)
                 XCTAssertFalse(mode.clipsContent, label)
                 #if canImport(UIKit)

@@ -26,11 +26,10 @@ final class PlaybackAudioFocusTests: XCTestCase {
         XCTAssertEqual(pool.audioOwner, .gallery(streamId: 1, bgmURL: bgmURL))
         XCTAssertEqual(pool.bgmPlayer.currentUrl, bgmURL.absoluteString)
 
-        pool.play(slot: pool.activeSlot, streamId: 2)
+        pool.ensurePlaying(slot: pool.activeSlot, streamId: 2)
 
         XCTAssertEqual(pool.audioOwner, .video(streamId: 2))
         XCTAssertNil(pool.bgmPlayer.currentUrl, "video focus must revoke stale gallery BGM ownership")
-        XCTAssertFalse(pool.bgmPlayer.isPlaying)
     }
 
     @MainActor
@@ -45,7 +44,7 @@ final class PlaybackAudioFocusTests: XCTestCase {
 
         // Simulate: gallery BGM was playing, then the user swiped to a video.
         pool.activateGallery(streamId: 1, bgmURL: bgmURL)
-        pool.play(slot: pool.activeSlot, streamId: 2)
+        pool.ensurePlaying(slot: pool.activeSlot, streamId: 2)
         XCTAssertNil(pool.bgmPlayer.currentUrl)
 
         coordinator.handleAppResignActive()
@@ -53,7 +52,6 @@ final class PlaybackAudioFocusTests: XCTestCase {
 
         XCTAssertEqual(pool.audioOwner, .video(streamId: 2))
         XCTAssertNil(pool.bgmPlayer.currentUrl, "wake must not revive a previous gallery's BGM")
-        XCTAssertFalse(pool.bgmPlayer.isPlaying)
     }
 
     @MainActor
@@ -64,7 +62,7 @@ final class PlaybackAudioFocusTests: XCTestCase {
         resetSharedPlaybackState()
         defer { resetSharedPlaybackState() }
 
-        pool.play(slot: pool.activeSlot, streamId: 2)
+        pool.ensurePlaying(slot: pool.activeSlot, streamId: 2)
         XCTAssertEqual(pool.audioOwner, .video(streamId: 2))
 
         let notification = Notification(
@@ -88,7 +86,7 @@ final class PlaybackAudioFocusTests: XCTestCase {
         resetSharedPlaybackState()
         defer { resetSharedPlaybackState() }
 
-        pool.play(slot: pool.activeSlot, streamId: 2)
+        pool.ensurePlaying(slot: pool.activeSlot, streamId: 2)
         XCTAssertEqual(pool.audioOwner, .video(streamId: 2))
 
         coordinator.handleAudioRouteChange(

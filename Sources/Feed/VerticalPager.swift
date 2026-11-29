@@ -560,7 +560,7 @@ struct VerticalPager: UIViewControllerRepresentable {
         /// The one resolution point for this cell. Video layer, gallery slides
         /// and Live Photo layers all read a mode from here for the same item.
         private var currentContentMode: MediaContentMode {
-            VideoGravityPolicy.mode(forAspectRatio: currentItem?.video.aspectRatio)
+            MediaContentMode.resolve(aspectRatio: currentItem?.video.aspectRatio)
         }
 
         /// A gallery slide's own geometry wins: one image post mixes orientations,

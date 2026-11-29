@@ -19,12 +19,7 @@ final class DouyinClientTests: XCTestCase {
     func testDetailPrefersNonH265OverHigherBitrateH265() throws {
         let content = try DouyinClient.content(fromDetail: Self.videoDetail)
 
-        assertVideo(
-            content,
-            url: "https://v3.douyinvod.com/h264-1080.mp4?x-expires=1767225600",
-            width: 1080,
-            height: 1920
-        )
+        assertVideo(content, url: "https://v3.douyinvod.com/h264-1080.mp4?x-expires=1767225600")
     }
 
     /// Among the non-H.265 renditions the highest bitrate wins, and a rendition is
@@ -32,24 +27,14 @@ final class DouyinClientTests: XCTestCase {
     func testDetailPicksHighestBitrateNonH265Rendition() throws {
         let content = try DouyinClient.content(fromDetail: Self.renditionDetail)
 
-        assertVideo(
-            content,
-            url: "https://v3.douyinvod.com/h264-high.mp4",
-            width: 720,
-            height: 1280
-        )
+        assertVideo(content, url: "https://v3.douyinvod.com/h264-high.mp4")
     }
 
     /// No `bit_rate` list at all: fall back to `video.play_addr`.
     func testDetailFallsBackToPlayAddrWithoutRenditions() throws {
         let content = try DouyinClient.content(fromDetail: Self.plainVideoDetail)
 
-        assertVideo(
-            content,
-            url: "https://v3.douyinvod.com/plain.mp4",
-            width: 1080,
-            height: 1920
-        )
+        assertVideo(content, url: "https://v3.douyinvod.com/plain.mp4")
     }
 
     // MARK: - Rendition edge cases
@@ -68,7 +53,7 @@ final class DouyinClientTests: XCTestCase {
           "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}}
         """.utf8)
         let content = try DouyinClient.content(fromDetail: body)
-        guard case .video(let url, _, _) = content else { return XCTFail("expected video") }
+        guard case .video(let url) = content else { return XCTFail("expected video") }
         XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=h264")
         XCTAssertFalse(url.absoluteString.contains("hevc.mp4"))
     }
@@ -81,7 +66,7 @@ final class DouyinClientTests: XCTestCase {
           "play_addr":{"url_list":["https://api-play.amemv.com/aweme/v1/play/?video_id=default"]}}}}
         """.utf8)
         let content = try DouyinClient.content(fromDetail: body)
-        guard case .video(let url, _, _) = content else { return XCTFail("expected video") }
+        guard case .video(let url) = content else { return XCTFail("expected video") }
         XCTAssertEqual(url.absoluteString, "https://api-play.amemv.com/aweme/v1/play/?video_id=default")
     }
 
@@ -222,17 +207,13 @@ final class DouyinClientTests: XCTestCase {
     private func assertVideo(
         _ content: MediaContent,
         url expectedUrl: String,
-        width expectedWidth: Int,
-        height expectedHeight: Int,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        guard case .video(let url, let width, let height) = content else {
+        guard case .video(let url) = content else {
             return XCTFail("expected a video, got \(content)", file: file, line: line)
         }
         XCTAssertEqual(url.absoluteString, expectedUrl, file: file, line: line)
-        XCTAssertEqual(width, expectedWidth, file: file, line: line)
-        XCTAssertEqual(height, expectedHeight, file: file, line: line)
     }
 
     private func unpackImages(
