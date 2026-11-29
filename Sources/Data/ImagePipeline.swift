@@ -105,7 +105,7 @@ final class ImagePipeline {
             }
 
             // ImageIO DCT downsampling: 1920 px max for the 6s Plus panel.
-            return ImagePipeline.decodeAndDownsample(data: data, maxPixelSize: 1920)
+            return ImagePipeline.decodeAndDownsample(data: rawData, maxPixelSize: 1920)
         }
 
         inFlight[url] = task
