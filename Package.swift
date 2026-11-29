@@ -8,9 +8,9 @@ let package = Package(
             name: "DuloCore",
             path: "Sources",
             sources: [
-                "Data",
-                "Feed/FeedState.swift",
-                "Player/PlayerSurface.swift",
+                "Core",
+                "Features/Feed/FeedState.swift",
+                "Features/Feed/Playback/PlayerSurface.swift",
             ]
         ),
     ]
