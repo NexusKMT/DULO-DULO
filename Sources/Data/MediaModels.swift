@@ -22,3 +22,21 @@ enum PlayableMedia: Equatable {
 
     case images(music: String?, slides: [GallerySlide])
 }
+
+enum MediaLoadResult {
+    case ready(PlayableMedia)
+    case notFound
+    case failed
+}
+
+struct VideoItem: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var aspectRatio: Double?
+
+    init(id: String, title: String, aspectRatio: Double? = nil) {
+        self.id = id
+        self.title = title
+        self.aspectRatio = aspectRatio
+    }
+}

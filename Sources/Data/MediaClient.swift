@@ -1,5 +1,27 @@
 import Foundation
 
+enum AppSettings {
+    static let assetsBaseUrl = "http://192.168.2.3:8082"
+}
+
+struct ManifestIndex: Decodable {
+    let shards: [ShardRef]
+}
+
+struct ShardRef: Decodable {
+    let p: String
+}
+
+struct ManifestItem: Decodable {
+    let title: String
+    let id: String
+    let ar: Double?
+}
+
+struct ManifestShard: Decodable {
+    let items: [ManifestItem]
+}
+
 struct MediaException: Error {
     let message: String
     init(_ message: String) { self.message = message }
