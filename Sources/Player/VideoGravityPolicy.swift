@@ -6,11 +6,11 @@ import UIKit
 
 /// How one piece of media should occupy the feed canvas.
 ///
-/// Contract: `dulo-ios/docs/video-layout.md`. Portrait items fill (edges are
-/// cropped, accepted); landscape and square items keep their full frame and
-/// letterbox. Every surface that draws media — video layer, cover image, gallery
-/// image, live-photo layer — must resolve to the *same* mode for the same item,
-/// otherwise the cross-fade between cover and first frame jumps.
+/// Contract: `docs/video-layout.md`. Portrait items fill (edges are cropped,
+/// accepted); landscape and square items keep their full frame and letterbox.
+/// Every surface that draws media — video layer, gallery still, live-photo
+/// motion layer — must resolve to the *same* mode for the same item, otherwise
+/// the cross-fade between the still and the motion layer jumps.
 enum MediaContentMode: Equatable {
     case fill
     case fit

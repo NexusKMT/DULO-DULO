@@ -22,7 +22,7 @@ final class ManifestShardTests: XCTestCase {
         XCTAssertEqual(index.shards.first?.p, "s/388d50f6/00000.json")
     }
 
-    /// A future schema must fall back to the single manifest, not half-render.
+    /// A future schema must fail loudly, not half-render.
     func testFutureSchemaIsRejected() throws {
         let json = #"{"schemaVersion":3,"build":"x","shardSize":200,"count":1,"shards":[{"p":"s/x/0.json","n":1}]}"#
         let index = try JSONDecoder().decode(ManifestIndex.self, from: Data(json.utf8))

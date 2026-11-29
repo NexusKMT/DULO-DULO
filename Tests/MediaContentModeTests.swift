@@ -12,7 +12,7 @@ import UIKit
 /// surface: video layer gravity, gallery image content mode and host-view
 /// clipping.
 ///
-/// Contract (`Dulo-server/docs/video-layout.md`): `ar = width / height`;
+/// Contract (`docs/video-layout.md`): `ar = width / height`;
 /// `ar < 1` fills the canvas (edges cropped, host view must clip), every other
 /// valid ratio keeps its full frame and letterboxes; `nil` / non-positive /
 /// non-finite falls back to fit.

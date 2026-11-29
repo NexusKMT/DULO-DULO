@@ -137,12 +137,13 @@ The FastAPI app is gone; the manifest is built offline and served by Caddy.
 | 5 | iPad Split 1/2 (0.66) | 9:16 | 铺满，裁 ~15% |
 | 6 | iPad 竖 | 1:1 | 上下留黑 25% |
 
-Snapshot all six in CI; assert on `videoGravity`, not on pixels.
+The pinned ratio table and the cross-surface parity assertions live in
+`MediaContentModeTests`; the contract is asserted on `videoGravity` / `contentMode`
+values, not on pixels.
 
 ## Rollout
 
 1. The catalog builder writes `ar`; `build_manifest.py` passes it through. Old
    clients ignore it.
-2. The client reads `ar`; when it is absent it keeps `.resizeAspect` until the
-   in-app resolver returns `width`/`height`, then re-lays out once.
-3. Verify `/health` counters and one `?force=1` resolve per platform.
+2. The client reads `ar`; an item without it stays `.resizeAspect` (fit).
+3. Verified on device; no server round-trip is involved in the decision.

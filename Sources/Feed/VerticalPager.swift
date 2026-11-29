@@ -323,8 +323,8 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var isRecoveringPlayback = false
         /// Force re-resolves spent on this page. A failing rendition (or a dead
         /// URL) fails the same way every time, so the old unbounded retry turned
-        /// one bad post into a resolve storm — visible in telemetry as hundreds of
-        /// `dulo.resolve` for a handful of frames.
+        /// one bad post into a resolve storm — visible on the server as hundreds
+        /// of resolves for a handful of frames.
         private var playbackRecoveryAttempts = 0
         private static let maxPlaybackRecoveryAttempts = 2
         private(set) var appliedRole: CellRole?
@@ -628,7 +628,7 @@ struct VerticalPager: UIViewControllerRepresentable {
                 && observedItem === item
             if alreadyAttached {
                 // Take-over fast path: reveal only on item-bound readiness, else
-                // fall back to the cover and wait for this item's frame 0.
+                // stay black and wait for this item's frame 0.
                 if isLayerReady(for: player) {
                     revealReadyLayer()
                 } else {

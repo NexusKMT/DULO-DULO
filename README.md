@@ -1,14 +1,14 @@
 # Dulo iOS
 
-SwiftUI 全量重写的 Dulo iOS 客户端（Android 版：`dev.dulo.player`）。纵向无限信息流。应用服务端已不存在：只剩一个 Caddy 静态源托管 manifest 与两个 append-only sink。面向 TrollStore 侧载分发，不做 App Store 上架。
+SwiftUI 全量重写的 Dulo iOS 客户端（Android 版：`dev.dulo.player`）。纵向无限信息流。应用服务端已不存在：只剩 nec 上一个 Caddy 站点——静态目录分片与 `/detail/{id}` 反代，访问日志兼做遗留写入面。面向 TrollStore 侧载分发，不做 App Store 上架。
 
 ## 架构
 
-- `Sources/Data` — 清单/解析/lease 数据层：`manifest.index.json` + 分片拉取；播放地址由 `DouyinClient` 经 nec 的 `/detail/{id}` 单一 wire 解析（抖音侧形状钉在 Caddyfile，App 零 douyin 头）；lease 只留内存 LRU 一层，签名 URL 存活到自己的 `x-expires`。
-- `Sources/Feed` — 流存储、乱序队列、`UICollectionView` 垂直分页；每页使用 player pool 的 AVPlayer，预加载邻居页。播放 item 失败时带 `force` 重新走 App 内解析器，并用新 URL 重建 item。
+- `Sources/Data` — 清单/解析数据层：`manifest.index.json` + 分片拉取；播放地址由 `DouyinClient` 经 nec 的 `/detail/{id}` 单一 wire 解析（抖音侧形状钉在 Caddyfile，App 零 douyin 头）。每次解析都是新鲜铸造：客户端不解读 URL 的签名或 `x-expires`，URL 死在播放中途就带 `force` 重解析。
+- `Sources/Feed` — 流存储、乱序队列、`UICollectionView` 垂直分页；启动随机起始分片，其余后台轮转并入。每页使用 player pool 的 AVPlayer，预加载邻居页。播放 item 失败时带 `force` 重新走 App 内解析器，并用新 URL 重建 item。
 - `Sources/Player` — AVPlayer 直连 CDN（实测视频 CDN 不查 UA/Referer，无头 206）；双槽解码器预算，预热槽在落页前渲染好下一页首帧，无本地代理、无磁盘字节缓存。
 - 音频焦点是单一 owner 状态机；系统中断或耳机拔出后保持暂停，滑动翻页、真正回到前台、插回耳机或显式播放才会恢复，同一页不会自动外放。
-- 静态源内化在代码里（`AppSettings.assetsBaseUrl` = `http://192.168.2.3:8082`）：目录分片、`POST /dislike/{id}`、`/detail/{id}` 同一个基址。分片是静态文件、detail 是反代；dislike 没有后端进程——Caddy 用 `log_append` 把路径直接写进访问日志，接收端就是日志本身。无设置界面；HUD 只剩复制 id 与 dislike 两个动作，没有隐藏退出手势。
+- 静态源内化在代码里（`AppSettings.assetsBaseUrl` = `http://192.168.2.3:8082`）：目录分片与 `/detail/{id}` 同一个基址；分片是静态文件、detail 是反代。无设置界面、无 HUD。
 
 ## 构建（GitHub Actions）
 
