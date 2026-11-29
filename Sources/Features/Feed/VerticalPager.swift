@@ -274,6 +274,9 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var currentSlideIndex: Int = 0
         private var isReconfiguring = false
         private var currentVideoUrl: String?
+        private var prewarmTask: Task<Void, Never>?
+        private var prewarmItem: AVPlayerItem?
+        private var prewarmPrimed = false
         private var currentBgmUrl: String?
         private var loadedBgmUrl: String?
         private let bgmPlayer = AVPlayer()
@@ -432,6 +435,10 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func detachPlayer() {
+            prewarmTask?.cancel()
+            prewarmTask = nil
+            prewarmItem = nil
+            prewarmPrimed = false
             clearItemObservers()
             clearReadyState()
             videoPlayer.pause()
@@ -457,6 +464,10 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func pausePlayback() {
+            prewarmTask?.cancel()
+            prewarmTask = nil
+            prewarmItem = nil
+            prewarmPrimed = false
             videoPlayer.pause()
             bgmPlayer.pause()
         }
@@ -545,6 +556,10 @@ struct VerticalPager: UIViewControllerRepresentable {
                 || videoPlayer.currentItem?.status == .failed
                 || videoPlayer.error != nil {
                 currentVideoUrl = urlString
+                prewarmTask?.cancel()
+                prewarmTask = nil
+                prewarmItem = nil
+                prewarmPrimed = false
                 clearItemObservers()
                 clearReadyState()
                 videoPlayer.pause()
@@ -557,7 +572,15 @@ struct VerticalPager: UIViewControllerRepresentable {
 
         private func playVideo(urlString: String) {
             guard UIApplication.shared.applicationState == .active else { return }
+            let fromPrewarm = prewarmItem != nil && prewarmItem === videoPlayer.currentItem
+            prewarmTask?.cancel()
+            prewarmTask = nil
+            prewarmItem = nil
+            prewarmPrimed = false
             guard ensureVideoItem(urlString: urlString) != nil else { return }
+            if fromPrewarm {
+                videoPlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
             videoPlayer.isMuted = false
             videoPlayer.volume = 1.0
             attachVideo()
@@ -851,6 +874,23 @@ struct VerticalPager: UIViewControllerRepresentable {
             guard case .video(let playUrl) = cellMode else { return }
             guard let item = ensureVideoItem(urlString: playUrl) else { return }
 
+            if prewarmTask != nil, prewarmItem === item {
+                return
+            }
+            if prewarmPrimed, prewarmItem === item {
+                videoPlayer.isMuted = true
+                videoPlayer.volume = 0
+                videoPlayer.pause()
+                singlePlayerView.playerLayer.player = videoPlayer
+                singlePlayerView.alpha = 1.0
+                singlePlayerView.onReadyForDisplay = nil
+                return
+            }
+
+            prewarmTask?.cancel()
+            prewarmTask = nil
+            prewarmItem = item
+            prewarmPrimed = false
             videoPlayer.isMuted = true
             videoPlayer.volume = 0
             videoPlayer.pause()
@@ -861,6 +901,44 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.onReadyForDisplay = nil
             clearItemObservers()
             clearReadyState()
+
+            prewarmTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.videoPlayer.playImmediately(atRate: 1.0)
+                for _ in 0..<60 {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    guard !Task.isCancelled,
+                          self.prewarmItem === item,
+                          self.videoPlayer.currentItem === item,
+                          self.currentVideoUrl == playUrl else { return }
+                    guard self.hasDecodedFrame() else { continue }
+                    self.completePrewarm(item: item, playUrl: playUrl)
+                    return
+                }
+                self.videoPlayer.pause()
+                self.prewarmTask = nil
+            }
+        }
+
+        private func completePrewarm(item: AVPlayerItem, playUrl: String) {
+            videoPlayer.pause()
+            videoPlayer.seek(
+                to: .zero,
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.prewarmTask = nil
+                    guard UIApplication.shared.applicationState == .active,
+                          self.prewarmItem === item,
+                          self.videoPlayer.currentItem === item,
+                          self.currentVideoUrl == playUrl,
+                          self.hasDecodedFrame() else { return }
+                    self.prewarmPrimed = true
+                    self.singlePlayerView.alpha = 1.0
+                }
+            }
         }
 
         private func applyActive() {
