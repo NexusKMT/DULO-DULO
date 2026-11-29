@@ -268,7 +268,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var revealSequence: UInt64 = 0
         private var isRecoveringPlayback = false
         private var playbackRecoveryAttempts = 0
-        private var needsForegroundRestore = false
         private static let maxPlaybackRecoveryAttempts = 2
 
         private var currentSlides: [GallerySlide] = []
@@ -433,7 +432,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         func detachPlayer() {
-            needsForegroundRestore = false
             clearItemObservers()
             clearReadyState()
             videoPlayer.pause()
@@ -459,33 +457,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         func pausePlayback() {
             videoPlayer.pause()
             bgmPlayer.pause()
-        }
-
-        func prepareForBackground() {
-            needsForegroundRestore = true
-            clearReadyState()
-            if let videoOutput {
-                videoPlayer.currentItem?.remove(videoOutput)
-            }
-            videoOutput = nil
-            singlePlayerView.alpha = 0.0
-            singlePlayerView.playerLayer.player = nil
-            singlePlayerView.onReadyForDisplay = nil
-        }
-
-        func restorePresentation(store: FeedStreamStore) {
-            guard needsForegroundRestore else { return }
-            needsForegroundRestore = false
-            guard let item = currentItem,
-                  store.activeStreamId == item.streamId,
-                  singlePlayerView.isHidden == false,
-                  videoPlayer.currentItem != nil else { return }
-            guard case .video = cellMode else { return }
-            clearReadyState()
-            attachVideo()
-            let time = videoPlayer.currentTime()
-            guard time.isValid && !time.isIndefinite else { return }
-            videoPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         }
 
         private func playMotion(url: String) {
@@ -566,7 +537,7 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         private func playVideo(urlString: String) {
-            guard !needsForegroundRestore else { return }
+            guard UIApplication.shared.applicationState == .active else { return }
             guard let url = URL(string: urlString) else { return }
             if currentVideoUrl != urlString
                 || videoPlayer.currentItem == nil
@@ -613,7 +584,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         private func attachVideo() {
-            guard !needsForegroundRestore else { return }
             guard singlePlayerView.isHidden == false else { return }
             applyContentMode()
             let item = videoPlayer.currentItem
@@ -666,7 +636,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         private func revealReadyLayer() {
-            guard !needsForegroundRestore else { return }
             guard isLayerReady(for: videoPlayer), hasDecodedFrame() else { return }
             guard singlePlayerView.alpha != 1.0 else { return }
             UIView.animate(withDuration: 0.12, delay: 0, options: [.curveLinear, .beginFromCurrentState]) {
@@ -965,7 +934,6 @@ struct VerticalPager: UIViewControllerRepresentable {
         var viewModel: FeedViewModel
         weak var controller: FeedCollectionViewController?
         private var resignObserver: NSObjectProtocol?
-        private var activeObserver: NSObjectProtocol?
 
         init(store: FeedStreamStore, viewModel: FeedViewModel) {
             self.store = store
@@ -980,23 +948,11 @@ struct VerticalPager: UIViewControllerRepresentable {
                     self?.pauseVisiblePlayback()
                 }
             }
-            activeObserver = NotificationCenter.default.addObserver(
-                forName: UIApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.restoreVisiblePresentation()
-                }
-            }
         }
 
         deinit {
             if let resignObserver {
                 NotificationCenter.default.removeObserver(resignObserver)
-            }
-            if let activeObserver {
-                NotificationCenter.default.removeObserver(activeObserver)
             }
         }
 
@@ -1054,16 +1010,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             guard let collectionView = controller?.collectionView else { return }
             for cell in collectionView.visibleCells.compactMap({ $0 as? FeedVideoCell }) {
                 cell.pausePlayback()
-                cell.prepareForBackground()
             }
             AudioSessionLifecycle.deactivateAudioSession()
-        }
-
-        private func restoreVisiblePresentation() {
-            guard let collectionView = controller?.collectionView else { return }
-            for cell in collectionView.visibleCells.compactMap({ $0 as? FeedVideoCell }) {
-                cell.restorePresentation(store: store)
-            }
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
