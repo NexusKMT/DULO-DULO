@@ -436,6 +436,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             clearReadyState()
             videoPlayer.pause()
             videoPlayer.replaceCurrentItem(with: nil)
+            videoPlayer.isMuted = false
+            videoPlayer.volume = 1.0
             videoOutput = nil
             currentVideoUrl = nil
             singlePlayerView.playerLayer.player = nil
@@ -536,9 +538,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             pendingRevealFallback = nil
         }
 
-        private func playVideo(urlString: String) {
-            guard UIApplication.shared.applicationState == .active else { return }
-            guard let url = URL(string: urlString) else { return }
+        private func ensureVideoItem(urlString: String) -> AVPlayerItem? {
+            guard let url = URL(string: urlString) else { return nil }
             if currentVideoUrl != urlString
                 || videoPlayer.currentItem == nil
                 || videoPlayer.currentItem?.status == .failed
@@ -551,6 +552,14 @@ struct VerticalPager: UIViewControllerRepresentable {
                 item.preferredForwardBufferDuration = 2.0
                 videoPlayer.replaceCurrentItem(with: item)
             }
+            return videoPlayer.currentItem
+        }
+
+        private func playVideo(urlString: String) {
+            guard UIApplication.shared.applicationState == .active else { return }
+            guard ensureVideoItem(urlString: urlString) != nil else { return }
+            videoPlayer.isMuted = false
+            videoPlayer.volume = 1.0
             attachVideo()
             AudioSessionLifecycle.activateAudioSession()
             videoPlayer.playImmediately(atRate: 1.0)
@@ -591,7 +600,8 @@ struct VerticalPager: UIViewControllerRepresentable {
             singlePlayerView.playerLayer.player = videoPlayer
             if readyItem !== item { clearReadyState() }
             observeItemStatus(item, videoId: currentItem?.video.id)
-            if isLayerReady(for: videoPlayer), hasDecodedFrame() {
+            if singlePlayerView.playerLayer.isReadyForDisplay, hasDecodedFrame() {
+                readyItem = item
                 revealReadyLayer()
             } else {
                 armReadyReveal()
@@ -828,9 +838,29 @@ struct VerticalPager: UIViewControllerRepresentable {
             applyContentMode()
             if store.activeStreamId == item.streamId {
                 applyActive()
+            } else if store.prewarmStreamId == item.streamId, case .video = cellMode {
+                preparePrewarm()
             } else {
                 deactivate()
             }
+        }
+
+        private func preparePrewarm() {
+            guard UIApplication.shared.applicationState == .active else { return }
+            guard singlePlayerView.isHidden == false else { return }
+            guard case .video(let playUrl) = cellMode else { return }
+            guard let item = ensureVideoItem(urlString: playUrl) else { return }
+
+            videoPlayer.isMuted = true
+            videoPlayer.volume = 0
+            videoPlayer.pause()
+            applyContentMode()
+            ensureVideoOutput(for: item)
+            singlePlayerView.playerLayer.player = videoPlayer
+            singlePlayerView.alpha = 0.0
+            singlePlayerView.onReadyForDisplay = nil
+            clearReadyState()
+            observeItemStatus(item, videoId: currentItem?.video.id)
         }
 
         private func applyActive() {
@@ -994,14 +1024,17 @@ struct VerticalPager: UIViewControllerRepresentable {
             (cell as? FeedVideoCell)?.deactivate()
         }
 
+        func collectionView(
+            _ collectionView: UICollectionView,
+            willDisplay cell: UICollectionViewCell,
+            forItemAt indexPath: IndexPath
+        ) {
+            (cell as? FeedVideoCell)?.refreshPlayback(store: store)
+        }
 
         private func refreshVisiblePlayback() {
             guard let collectionView = controller?.collectionView else { return }
-            let cells = collectionView.visibleCells.compactMap { $0 as? FeedVideoCell }
-            for cell in cells where cell.currentItem?.streamId != store.activeStreamId {
-                cell.deactivate()
-            }
-            for cell in cells where cell.currentItem?.streamId == store.activeStreamId {
+            for case let cell as FeedVideoCell in collectionView.visibleCells {
                 cell.refreshPlayback(store: store)
             }
         }
@@ -1012,6 +1045,25 @@ struct VerticalPager: UIViewControllerRepresentable {
                 cell.pausePlayback()
             }
             AudioSessionLifecycle.deactivateAudioSession()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !store.items.isEmpty else { return }
+            let pageHeight = scrollView.bounds.height
+            guard pageHeight > 0 else { return }
+            guard let activeIndex = store.items.firstIndex(where: {
+                $0.streamId == store.activeStreamId
+            }) else { return }
+
+            let delta = scrollView.contentOffset.y / pageHeight - CGFloat(activeIndex)
+            guard abs(delta) > 0.05 else { return }
+            let targetIndex = delta > 0 ? activeIndex + 1 : activeIndex - 1
+            guard store.items.indices.contains(targetIndex) else { return }
+            let target = store.items[targetIndex].streamId
+            guard store.prewarmStreamId != target else { return }
+
+            store.setPrewarm(index: targetIndex)
+            refreshVisiblePlayback()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -1031,11 +1083,15 @@ struct VerticalPager: UIViewControllerRepresentable {
             let index = max(0, min(store.items.count - 1, Int(round(scrollView.contentOffset.y / pageHeight))))
             guard index >= 0, index < store.items.count else { return }
 
+            let previousIndex = store.items.firstIndex {
+                $0.streamId == store.activeStreamId
+            } ?? index
             let targetId = store.items[index].streamId
             if store.activeStreamId != targetId {
                 store.activeStreamId = targetId
             }
             store.appendNextIfNeeded(near: index)
+            store.setPrewarm(index: index + (index >= previousIndex ? 1 : -1))
             refreshVisiblePlayback()
         }
     }

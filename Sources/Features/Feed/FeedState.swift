@@ -119,6 +119,7 @@ struct FeedStreamItem {
 final class FeedStreamStore: ObservableObject {
     @Published private(set) var items: [FeedStreamItem] = []
     @Published var activeStreamId: Int64 = 0
+    var prewarmStreamId: Int64?
 
     private let queue: ShuffledVideoQueue<SystemRandomNumberGenerator>
     private var nextStreamId: Int64 = 0
@@ -138,6 +139,13 @@ final class FeedStreamStore: ObservableObject {
         if let first = items.first {
             activeStreamId = first.streamId
         }
+        if items.count > 1 {
+            prewarmStreamId = items[1].streamId
+        }
+    }
+
+    func setPrewarm(index: Int) {
+        prewarmStreamId = items.indices.contains(index) ? items[index].streamId : nil
     }
 
     func appendVideos(_ videos: [VideoItem]) {
