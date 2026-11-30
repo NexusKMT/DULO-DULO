@@ -10,3 +10,5 @@ Sources/Info.plist
 .swiftpm/
 
 .DS_Store
+
+Probe/Info.plist
