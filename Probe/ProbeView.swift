@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct ProbeView: View {
@@ -29,6 +30,13 @@ struct ProbeView: View {
                 }
 
                 Section {
+                    if let clip = runner.selectedClip {
+                        Text(clip.detail)
+                            .font(.caption)
+                        Text(clip.source)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     Text(runner.summary)
                         .font(.footnote)
                         .foregroundStyle(.secondary)

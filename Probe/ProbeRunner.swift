@@ -10,42 +10,161 @@ struct ProbeClip: Identifiable {
     let title: String
     let fileName: String
     let codec: String
+    let profile: String
     let width: Int
     let height: Int
     let fps: Int
+    let bitRate: Int64
+    let bitDepth: Int
+    let quality: String
+    let format: String
+    let source: String
 
     var url: URL? {
         Bundle.main.url(forResource: fileName, withExtension: "mp4")
             ?? Bundle.main.url(forResource: fileName, withExtension: "mp4", subdirectory: "Resources")
     }
 
+    var detail: String {
+        let mbps = Double(bitRate) / 1_000_000
+        return "\(width)×\(height) · \(codec.uppercased()) \(profile) · \(fps)fps · \(String(format: "%.1f", mbps)) Mbps · \(bitDepth)-bit · \(quality) · \(format)"
+    }
+
     static let all: [ProbeClip] = [
         ProbeClip(
-            id: "h264-1080",
-            title: "H.264 1080p30",
-            fileName: "h264_1080p30",
+            id: "up-540p30-h264-adaptlow",
+            title: "Upstream 540p H.264 30 · low",
+            fileName: "up_540p30_h264_adaptlow",
             codec: "h264",
-            width: 1920,
-            height: 1080,
-            fps: 30
+            profile: "High",
+            width: 576,
+            height: 1024,
+            fps: 30,
+            bitRate: 1_036_554,
+            bitDepth: 8,
+            quality: "adapt_low",
+            format: "mp4",
+            source: "upstream:7712283809382747446"
         ),
         ProbeClip(
-            id: "hevc-1080-10",
-            title: "HEVC 10-bit 1080p30",
-            fileName: "hevc_1080p30_10bit",
+            id: "up-720p30-h264-low",
+            title: "Upstream 720p H.264 30 · low",
+            fileName: "up_720p30_h264_low",
+            codec: "h264",
+            profile: "High",
+            width: 720,
+            height: 1280,
+            fps: 30,
+            bitRate: 1_821_022,
+            bitDepth: 8,
+            quality: "low",
+            format: "mp4",
+            source: "upstream:7712283809382747446"
+        ),
+        ProbeClip(
+            id: "up-1080p30-h264",
+            title: "Upstream 1080p H.264 30 · normal",
+            fileName: "up_1080p30_h264",
+            codec: "h264",
+            profile: "High",
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            bitRate: 2_587_163,
+            bitDepth: 8,
+            quality: "normal",
+            format: "mp4",
+            source: "upstream:7712283809382747446"
+        ),
+        ProbeClip(
+            id: "up-1080p30-hevc",
+            title: "Upstream 1080p HEVC 30 · normal",
+            fileName: "up_1080p30_hevc",
             codec: "hevc",
-            width: 1920,
-            height: 1080,
-            fps: 30
+            profile: "Main",
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            bitRate: 1_727_843,
+            bitDepth: 8,
+            quality: "normal",
+            format: "mp4",
+            source: "upstream:7712283809382747446"
         ),
         ProbeClip(
-            id: "hevc-1440-10",
-            title: "HEVC 10-bit 1440p30",
+            id: "up-720p60-h264",
+            title: "Upstream 720p H.264 60 · normal",
+            fileName: "up_720p60_h264",
+            codec: "h264",
+            profile: "High",
+            width: 720,
+            height: 1280,
+            fps: 60,
+            bitRate: 5_126_045,
+            bitDepth: 8,
+            quality: "normal",
+            format: "mp4",
+            source: "upstream:7707955852087573386"
+        ),
+        ProbeClip(
+            id: "up-1080p60-h264",
+            title: "Upstream 1080p H.264 60 · normal",
+            fileName: "up_1080p60_h264",
+            codec: "h264",
+            profile: "High",
+            width: 1080,
+            height: 1920,
+            fps: 60,
+            bitRate: 8_254_871,
+            bitDepth: 8,
+            quality: "normal",
+            format: "mp4",
+            source: "upstream:7707955852087573386"
+        ),
+        ProbeClip(
+            id: "up-1440p60-hevc",
+            title: "Upstream 1440p HEVC 60 · adapt_lowest",
+            fileName: "up_1440p60_hevc",
+            codec: "hevc",
+            profile: "Main",
+            width: 1440,
+            height: 2560,
+            fps: 60,
+            bitRate: 2_844_248,
+            bitDepth: 8,
+            quality: "adapt_lowest",
+            format: "mp4",
+            source: "upstream:7712283809382747446"
+        ),
+        ProbeClip(
+            id: "up-4k60-hevc",
+            title: "Upstream 4K HEVC 60 · adapt_lowest",
+            fileName: "up_4k60_hevc",
+            codec: "hevc",
+            profile: "Main",
+            width: 2160,
+            height: 3840,
+            fps: 60,
+            bitRate: 4_988_906,
+            bitDepth: 8,
+            quality: "adapt_lowest",
+            format: "mp4",
+            source: "upstream:7712283809382747446"
+        ),
+        ProbeClip(
+            id: "synth-1440p30-hevc10",
+            title: "Synthetic 1440p HEVC 10-bit 30",
             fileName: "hevc_1440p30_10bit",
             codec: "hevc",
+            profile: "Main10",
             width: 2560,
             height: 1440,
-            fps: 30
+            fps: 30,
+            bitRate: 3_037_189,
+            bitDepth: 10,
+            quality: "synthetic",
+            format: "mp4",
+            source: "synthetic:testsrc2"
         ),
     ]
 }
@@ -77,7 +196,7 @@ struct ProbeRow: Identifiable {
 
 @MainActor
 final class ProbeRunner: ObservableObject {
-    @Published var selectedClipID = "hevc-1440-10"
+    @Published var selectedClipID = "up-1080p30-h264"
     @Published var playerCount = 3
     @Published var mode: ProbeMode = .active
     @Published private(set) var rows: [ProbeRow] = []
@@ -171,9 +290,15 @@ final class ProbeRunner: ObservableObject {
         ProbeTelemetry.shared.emit(baseEvent("start").merging([
             "clip": clip.id,
             "codec": clip.codec,
+            "profile": clip.profile,
             "width": clip.width,
             "height": clip.height,
             "fps": clip.fps,
+            "bitrate": clip.bitRate,
+            "bit_depth": clip.bitDepth,
+            "quality": clip.quality,
+            "format": clip.format,
+            "source": clip.source,
             "n": playerCount,
             "mode": mode.rawValue,
         ]) { _, new in new })
