@@ -300,9 +300,20 @@ final class ProbeRunner: ObservableObject {
             "run_id": runID,
             "event": event,
             "device": UIDevice.current.model,
+            "machine": machineIdentifier(),
             "ios": UIDevice.current.systemVersion,
             "ts": Date().timeIntervalSince1970,
         ]
+    }
+
+    private func machineIdentifier() -> String {
+        var system = utsname()
+        guard uname(&system) == 0 else { return "unknown" }
+        return withUnsafePointer(to: &system.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 256) {
+                String(cString: $0)
+            }
+        }
     }
 
     private func statusString(_ status: AVPlayerItem.Status) -> String {
