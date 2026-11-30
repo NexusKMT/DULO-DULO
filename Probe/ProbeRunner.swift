@@ -87,6 +87,7 @@ final class ProbeRunner: ObservableObject {
     private var players: [AVPlayer] = []
     private var outputs: [AVPlayerItemVideoOutput] = []
     private var observations: [NSKeyValueObservation] = []
+    private var loopObservers: [NSObjectProtocol] = []
     private var timer: Timer?
     private var runID = ""
     private var startedAt = Date()
@@ -131,6 +132,15 @@ final class ProbeRunner: ObservableObject {
                 guard item.status == .failed else { return }
                 Task { @MainActor [weak self] in
                     self?.handleFailure(index: index, error: item.error)
+                }
+            })
+            loopObservers.append(NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak self, weak player] _ in
+                Task { @MainActor [weak self, weak player] in
+                    self?.rewind(player: player, index: index)
                 }
             })
         }
@@ -193,9 +203,21 @@ final class ProbeRunner: ObservableObject {
         for observation in observations {
             observation.invalidate()
         }
+        for observer in loopObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
         players.removeAll()
         outputs.removeAll()
         observations.removeAll()
+        loopObservers.removeAll()
+    }
+
+    private func rewind(player: AVPlayer?, index: Int) {
+        guard isRunning, let player, index < players.count else { return }
+        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        if mode == .active || index == 0 {
+            player.playImmediately(atRate: 1.0)
+        }
     }
 
     private func sample() {
