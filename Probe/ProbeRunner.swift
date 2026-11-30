@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Darwin
 import Foundation
+import os
 import SwiftUI
 import UIKit
 
@@ -137,6 +138,21 @@ struct ProbeClip: Identifiable {
             source: "upstream:7712283809382747446"
         ),
         ProbeClip(
+            id: "synth-4k30-hevc",
+            title: "4K HEVC 30 · 5 Mbps · control",
+            fileName: "up_4k30_hevc",
+            codec: "hevc",
+            profile: "Main",
+            width: 2160,
+            height: 3840,
+            fps: 30,
+            bitRate: 5_016_134,
+            bitDepth: 8,
+            quality: "synthetic",
+            format: "mp4",
+            source: "synthetic:up_4k60_hevc@30"
+        ),
+        ProbeClip(
             id: "up-4k60-hevc",
             title: "Upstream 4K HEVC 60 · adapt_lowest",
             fileName: "up_4k60_hevc",
@@ -192,6 +208,10 @@ struct ProbeRow: Identifiable {
     var fps: Double
     var ready: Bool
     var error: String?
+    var timeControl: String = "unknown"
+    var waitingReason: String = ""
+    var bufferEmpty: Bool = false
+    var likelyToKeepUp: Bool = true
 }
 
 @MainActor
@@ -202,6 +222,12 @@ final class ProbeRunner: ObservableObject {
     @Published private(set) var rows: [ProbeRow] = []
     @Published private(set) var isRunning = false
     @Published private(set) var summary = "Ready"
+    @Published private(set) var taskRuns: [ProbeTaskRun] = []
+    @Published private(set) var isSuiteRunning = false
+    @Published private(set) var suiteStatus = "Ready"
+    @Published private(set) var currentTaskProgress = 0.0
+    @Published private(set) var currentTaskRemaining: TimeInterval = 0
+    @Published private(set) var cooldownRemaining: TimeInterval = 0
 
     private var players: [AVPlayer] = []
     private var outputs: [AVPlayerItemVideoOutput] = []
@@ -212,27 +238,136 @@ final class ProbeRunner: ObservableObject {
     private var startedAt = Date()
     private var lastSampleAt = Date()
     private var lastTelemetryAt = Date()
+    private var lastUIAt = Date.distantPast
     private var lastFrames: [Int] = []
+    private var frameCounts: [Int] = []
+    private var suiteID = ""
+    private var suiteActive = false
+    private var currentTaskIndex: Int?
+    private var taskEndAt: Date?
+    private var cooldownTask: Task<Void, Never>?
+
+    var preset: ProbePreset { ProbePreset.current }
+    var deviceName: String { ProbeDevice.name }
+
+    var currentTaskRun: ProbeTaskRun? {
+        guard let currentTaskIndex, taskRuns.indices.contains(currentTaskIndex) else { return nil }
+        return taskRuns[currentTaskIndex]
+    }
+
+    var doneTaskCount: Int {
+        taskRuns.filter { $0.state == .done }.count
+    }
+
+    var failedTaskCount: Int {
+        taskRuns.filter { $0.state == .failed }.count
+    }
 
     var selectedClip: ProbeClip? {
         ProbeClip.all.first { $0.id == selectedClipID }
     }
 
-    func start() {
-        guard !isRunning else { return }
+    init() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        taskRuns = preset.tasks.map { ProbeTaskRun(task: $0, state: .pending) }
+    }
+
+    func startPreset() {
+        guard !isSuiteRunning, !isRunning else { return }
+        let preset = self.preset
+        guard !preset.tasks.isEmpty else { return }
+
+        suiteID = UUID().uuidString
+        suiteActive = true
+        isSuiteRunning = true
+        currentTaskIndex = nil
+        taskEndAt = nil
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        currentTaskProgress = 0
+        currentTaskRemaining = 0
+        cooldownRemaining = 0
+        taskRuns = preset.tasks.map { ProbeTaskRun(task: $0, state: .pending) }
+        suiteStatus = "准备运行 \(preset.tasks.count) 项任务"
+        UIApplication.shared.isIdleTimerDisabled = true
+        ProbeTelemetry.shared.emit(suiteEvent("suite_start").merging([
+            "preset_id": preset.id,
+            "preset_name": preset.name,
+            "task_count": preset.tasks.count,
+            "planned_seconds": preset.estimatedSeconds,
+            "planned_minutes": preset.estimatedMinutes,
+        ]) { _, new in new })
+        runTask(at: 0)
+    }
+
+    func stopSuite() {
+        guard isSuiteRunning || isRunning else { return }
+        suiteActive = false
+        isSuiteRunning = false
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        cooldownRemaining = 0
+        UIApplication.shared.isIdleTimerDisabled = false
+        if isRunning {
+            finish(reason: "suite-cancelled")
+        } else if let currentTaskIndex {
+            setTaskState(.cancelled, at: currentTaskIndex)
+        }
+        currentTaskIndex = nil
+        cancelRemaining()
+        suiteStatus = "预设已停止"
+        ProbeTelemetry.shared.emit(suiteEvent("suite_stop").merging([
+            "reason": "cancelled",
+            "done": doneTaskCount,
+            "failed": failedTaskCount,
+            "task_count": taskRuns.count,
+        ]) { _, new in new })
+    }
+
+    private func runTask(at index: Int) {
+        guard suiteActive, isSuiteRunning, !isRunning, taskRuns.indices.contains(index) else { return }
+        let task = taskRuns[index].task
+        currentTaskIndex = index
+        taskRuns[index].state = .running
+        selectedClipID = task.clipID
+        playerCount = task.players
+        mode = task.mode
+        currentTaskProgress = 0
+        currentTaskRemaining = task.duration
+        cooldownRemaining = 0
+        suiteStatus = "任务 \(index + 1)/\(taskRuns.count) · \(task.title)"
+        taskEndAt = Date().addingTimeInterval(task.duration)
+
+        guard startRun(task: task, index: index) else {
+            taskEndAt = nil
+            setTaskState(.failed, at: index)
+            currentTaskIndex = nil
+            scheduleNext(after: index, task: task)
+            return
+        }
+    }
+
+    private func startRun(task: ProbeTask?, index: Int?) -> Bool {
+        guard !isRunning else { return false }
         guard let clip = selectedClip, let url = clip.url else {
             summary = "Missing bundled clip"
-            return
+            ProbeTelemetry.shared.emit(baseEvent("error").merging([
+                "error": "missing bundled clip",
+                "task_id": task?.id ?? "",
+            ]) { _, new in new })
+            return false
         }
 
         runID = UUID().uuidString
         startedAt = Date()
         lastSampleAt = startedAt
         lastTelemetryAt = startedAt
+        lastUIAt = startedAt
         rows = (0..<playerCount).map {
             ProbeRow(id: $0, status: "waiting", frames: 0, fps: 0, ready: false, error: nil)
         }
         lastFrames = Array(repeating: 0, count: playerCount)
+        frameCounts = Array(repeating: 0, count: playerCount)
         summary = "Running \(playerCount)× \(clip.title) · \(mode.title)"
 
         for index in 0..<playerCount {
@@ -287,7 +422,8 @@ final class ProbeRunner: ObservableObject {
                 self?.sample()
             }
         }
-        ProbeTelemetry.shared.emit(baseEvent("start").merging([
+
+        var event = baseEvent("start").merging([
             "clip": clip.id,
             "codec": clip.codec,
             "profile": clip.profile,
@@ -302,25 +438,44 @@ final class ProbeRunner: ObservableObject {
             "sample_hz": 60,
             "n": playerCount,
             "mode": mode.rawValue,
-        ]) { _, new in new })
-    }
-
-    func stop() {
-        guard isRunning else { return }
-        finish(reason: "manual")
+        ]) { _, new in new }
+        if let task, let index {
+            event["task_id"] = task.id
+            event["task_title"] = task.title
+            event["task_index"] = index
+            event["task_count"] = taskRuns.count
+            event["planned_seconds"] = task.duration
+            event["warmup_seconds"] = task.warmup
+        }
+        ProbeTelemetry.shared.emit(event)
+        return true
     }
 
     private func finish(reason: String) {
+        guard isRunning else { return }
+        let now = Date()
+        let elapsed = now.timeIntervalSince(startedAt)
+        let index = currentTaskIndex
+        let task = index.flatMap { taskRuns.indices.contains($0) ? taskRuns[$0].task : nil }
+        let wasSuiteActive = suiteActive && isSuiteRunning
+
         timer?.invalidate()
         timer = nil
         isRunning = false
-        sample()
-        let event = baseEvent("stop").merging([
+
+        var event = baseEvent("stop").merging([
             "reason": reason,
-            "elapsed": Date().timeIntervalSince(startedAt),
+            "elapsed": elapsed,
             "rows": rows.map(rowEvent),
         ]) { _, new in new }
+        if let task, let index {
+            event["task_id"] = task.id
+            event["task_index"] = index
+            event["planned_seconds"] = task.duration
+            event["task_completed"] = reason == "task-complete"
+        }
         ProbeTelemetry.shared.emit(event)
+
         summary = "Stopped: \(reason)"
         for player in players {
             player.pause()
@@ -336,6 +491,93 @@ final class ProbeRunner: ObservableObject {
         outputs.removeAll()
         observations.removeAll()
         loopObservers.removeAll()
+        taskEndAt = nil
+        currentTaskProgress = 0
+        currentTaskRemaining = 0
+        currentTaskIndex = nil
+
+        guard let index, let task else { return }
+        if wasSuiteActive {
+            setTaskState(reason == "task-complete" ? .done : .failed, at: index)
+            scheduleNext(after: index, task: task)
+        } else {
+            setTaskState(.cancelled, at: index)
+        }
+    }
+
+    private func scheduleNext(after index: Int, task: ProbeTask) {
+        guard suiteActive, isSuiteRunning else { return }
+        let next = index + 1
+        guard next < taskRuns.count else {
+            completeSuite()
+            return
+        }
+        let wait = max(0, task.cooldown)
+        cooldownRemaining = wait
+        suiteStatus = "冷却 \(Int(ceil(wait)))s · 下一项 \(taskRuns[next].task.title)"
+        if wait <= 0 {
+            cooldownRemaining = 0
+            runTask(at: next)
+            return
+        }
+        cooldownTask?.cancel()
+        cooldownTask = Task { @MainActor [weak self] in
+            let start = Date()
+            while !Task.isCancelled {
+                guard let self, self.suiteActive, self.isSuiteRunning else { return }
+                let remaining = wait - Date().timeIntervalSince(start)
+                if remaining <= 0 { break }
+                self.cooldownRemaining = remaining
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard !Task.isCancelled, let self, self.suiteActive, self.isSuiteRunning else { return }
+            self.cooldownRemaining = 0
+            self.cooldownTask = nil
+            self.runTask(at: next)
+        }
+    }
+
+    private func completeSuite() {
+        guard isSuiteRunning else { return }
+        suiteActive = false
+        isSuiteRunning = false
+        cooldownRemaining = 0
+        UIApplication.shared.isIdleTimerDisabled = false
+        let done = doneTaskCount
+        let failed = failedTaskCount
+        suiteStatus = "预设完成 · \(done)/\(taskRuns.count) 完成 · \(failed) 失败"
+        ProbeTelemetry.shared.emit(suiteEvent("suite_stop").merging([
+            "reason": "complete",
+            "done": done,
+            "failed": failed,
+            "task_count": taskRuns.count,
+        ]) { _, new in new })
+    }
+
+    private func cancelRemaining() {
+        for index in taskRuns.indices {
+            switch taskRuns[index].state {
+            case .pending, .running, .cooling:
+                taskRuns[index].state = .cancelled
+            case .done, .failed, .cancelled:
+                break
+            }
+        }
+    }
+
+    private func setTaskState(_ state: ProbeTaskState, at index: Int) {
+        guard taskRuns.indices.contains(index) else { return }
+        taskRuns[index].state = state
+    }
+
+    private func suiteEvent(_ event: String) -> [String: Any] {
+        var value = baseEvent(event)
+        value["run_id"] = suiteID
+        value["suite_id"] = suiteID
+        value["preset_id"] = preset.id
+        value["preset_name"] = preset.name
+        value["device_model"] = deviceName
+        return value
     }
 
     private func rewind(player: AVPlayer?, index: Int) {
@@ -349,21 +591,28 @@ final class ProbeRunner: ObservableObject {
     private func sample() {
         guard isRunning, !players.isEmpty else { return }
         let now = Date()
+        let elapsed = now.timeIntervalSince(startedAt)
         let delta = now.timeIntervalSince(lastSampleAt)
+        let task = currentTaskIndex.flatMap { taskRuns.indices.contains($0) ? taskRuns[$0].task : nil }
         var updated = rows
 
         for index in players.indices {
             let player = players[index]
             let output = outputs[index]
             let itemTime = player.currentTime()
-            var frameCount = updated[index].frames
+            var frameCount = frameCounts[index]
             if output.hasNewPixelBuffer(forItemTime: itemTime),
                output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) != nil {
                 frameCount += 1
             }
+            frameCounts[index] = frameCount
             updated[index].frames = frameCount
+            updated[index].timeControl = timeControlString(player.timeControlStatus)
+            updated[index].waitingReason = player.reasonForWaitingToPlay.map { String(describing: $0) } ?? ""
             if let item = player.currentItem {
                 updated[index].status = statusString(item.status)
+                updated[index].bufferEmpty = item.isPlaybackBufferEmpty
+                updated[index].likelyToKeepUp = item.isPlaybackLikelyToKeepUp
             }
             if frameCount > 0 {
                 updated[index].ready = true
@@ -371,27 +620,52 @@ final class ProbeRunner: ObservableObject {
             if mode == .prewarm, index > 0, updated[index].ready, player.rate != 0 {
                 player.pause()
                 player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+                updated[index].status = "prewarmed"
             }
         }
 
         if delta > 0 {
             for index in updated.indices {
-                updated[index].fps = Double(updated[index].frames - lastFrames[index]) / delta
+                updated[index].fps = Double(frameCounts[index] - lastFrames[index]) / delta
             }
         }
-        rows = updated
+
+        let shouldPublish = now.timeIntervalSince(lastUIAt) >= 0.1
+        if shouldPublish {
+            rows = updated
+            lastUIAt = now
+            if let task {
+                currentTaskProgress = min(1, max(0, elapsed / task.duration))
+                currentTaskRemaining = max(0, task.duration - elapsed)
+            }
+        }
 
         if now.timeIntervalSince(lastTelemetryAt) >= 1.0 {
             lastTelemetryAt = now
-            lastFrames = updated.map(\.frames)
+            lastFrames = frameCounts
             lastSampleAt = now
-            let event = baseEvent("sample").merging([
-                "elapsed": now.timeIntervalSince(startedAt),
-                "memory_mb": memoryFootprintMB(),
+            let memory = memoryMetrics()
+            var event = baseEvent("sample").merging([
+                "elapsed": elapsed,
+                "memory_mb": memory.resident,
+                "resident_mb": memory.resident,
+                "footprint_mb": memory.footprint,
+                "available_mb": availableMemoryMB(),
                 "thermal": ProcessInfo.processInfo.thermalState.rawValue,
-                "rows": rows.map(rowEvent),
+                "rows": updated.map(rowEvent),
             ]) { _, new in new }
+            if let task, let currentTaskIndex {
+                event["task_id"] = task.id
+                event["task_index"] = currentTaskIndex
+                event["task_elapsed"] = elapsed
+                event["task_remaining"] = max(0, task.duration - elapsed)
+                event["phase"] = elapsed < task.warmup ? "warmup" : "measure"
+            }
             ProbeTelemetry.shared.emit(event)
+        }
+
+        if let taskEndAt, now >= taskEndAt {
+            finish(reason: "task-complete")
         }
     }
 
@@ -414,6 +688,10 @@ final class ProbeRunner: ObservableObject {
             "frames": row.frames,
             "fps": row.fps,
             "ready": row.ready,
+            "time_control": row.timeControl,
+            "waiting_reason": row.waitingReason,
+            "buffer_empty": row.bufferEmpty,
+            "likely_keep_up": row.likelyToKeepUp,
         ]
         if let error = row.error {
             event["error"] = error
@@ -426,19 +704,23 @@ final class ProbeRunner: ObservableObject {
             "run_id": runID,
             "event": event,
             "device": UIDevice.current.model,
-            "machine": machineIdentifier(),
+            "device_model": deviceName,
+            "machine": ProbeDevice.machine,
             "ios": UIDevice.current.systemVersion,
+            "suite_id": suiteID,
+            "low_power": ProcessInfo.processInfo.isLowPowerModeEnabled,
+            "battery": Double(UIDevice.current.batteryLevel),
+            "battery_state": Int(UIDevice.current.batteryState.rawValue),
             "ts": Date().timeIntervalSince1970,
         ]
     }
 
-    private func machineIdentifier() -> String {
-        var system = utsname()
-        guard uname(&system) == 0 else { return "unknown" }
-        return withUnsafePointer(to: &system.machine) {
-            $0.withMemoryRebound(to: CChar.self, capacity: 256) {
-                String(cString: $0)
-            }
+    private func timeControlString(_ status: AVPlayer.TimeControlStatus) -> String {
+        switch status {
+        case .paused: return "paused"
+        case .waitingToPlayAtSpecifiedRate: return "waiting"
+        case .playing: return "playing"
+        @unknown default: return "unknown"
         }
     }
 
@@ -460,15 +742,22 @@ final class ProbeRunner: ObservableObject {
         return parts.joined(separator: " | ")
     }
 
-    private func memoryFootprintMB() -> Double {
-        var info = mach_task_basic_info()
-        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+    private func memoryMetrics() -> (resident: Double, footprint: Double) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let result = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
-        guard result == KERN_SUCCESS else { return 0 }
-        return Double(info.resident_size) / 1024 / 1024
+        guard result == KERN_SUCCESS else { return (0, 0) }
+        return (
+            Double(info.resident_size) / 1024 / 1024,
+            Double(info.phys_footprint) / 1024 / 1024
+        )
+    }
+
+    private func availableMemoryMB() -> Double {
+        Double(os_proc_available_memory()) / 1024 / 1024
     }
 }
