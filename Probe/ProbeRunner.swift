@@ -282,7 +282,7 @@ final class ProbeRunner: ObservableObject {
         }
 
         isRunning = true
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.sample()
             }
@@ -299,6 +299,7 @@ final class ProbeRunner: ObservableObject {
             "quality": clip.quality,
             "format": clip.format,
             "source": clip.source,
+            "sample_hz": 60,
             "n": playerCount,
             "mode": mode.rawValue,
         ]) { _, new in new })
