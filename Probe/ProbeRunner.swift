@@ -158,7 +158,7 @@ final class ProbeRunner: ObservableObject {
                 self?.sample()
             }
         }
-        emit(baseEvent("start").merging([
+        ProbeTelemetry.shared.emit(baseEvent("start").merging([
             "clip": clip.id,
             "codec": clip.codec,
             "width": clip.width,
