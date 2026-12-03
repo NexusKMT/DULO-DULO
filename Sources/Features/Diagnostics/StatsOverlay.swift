@@ -18,8 +18,7 @@ struct StatsOverlay: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             ForEach(visibleLines, id: \.self) { line in
-                // 宽度交给内容：一行放得下就占一行，放不下就折行。
-                // 写死宽度会在 iPad 上把内容截成省略号，留出大片空白。
+                // 宽度锁死在父视图整宽：面板不跟着数字长短伸缩，只有高度随换行变。
                 Text(line)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -28,6 +27,7 @@ struct StatsOverlay: View {
         .font(.system(.caption2, design: .monospaced))
         .foregroundColor(.white.opacity(0.92))
         .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.black.opacity(0.55))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
