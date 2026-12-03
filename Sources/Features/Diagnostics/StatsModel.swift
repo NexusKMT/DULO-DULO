@@ -6,8 +6,8 @@ import Dispatch
 import Foundation
 
 // 本文件里按 iOS 15 保守写法处理、或需要留意的符号：
-// - AVAssetTrack.formatDescriptions 的 Swift 元素类型随 SDK 在 [Any] 与
-//   [CMFormatDescription] 之间变化，这里统一退回 Any 再取，两种签名都能编过。
+// - AVAssetTrack.formatDescriptions 在本 SDK 里是 [CMFormatDescription]；
+//   对它做 `as?` 会被判为「必定成功」而编译失败，所以直接取元素使用。
 // - AVAsset.tracks(withMediaType:) 自 iOS 16 起标记 deprecated，但 iOS 15 确定可用，仅告警。
 // - AVPlayerItemAccessLogEvent.startupTime 作为 “first frame”。
 // - URLSessionTaskTransactionMetrics.countOfResponseBodyBytesReceived 的宽度用 Int64(...) 包裹。
@@ -342,13 +342,10 @@ final class StatsModel: ObservableObject {
             if track.estimatedDataRate > 0 {
                 info.bitrate = Double(track.estimatedDataRate)
             }
-            for raw in track.formatDescriptions {
-                // 本 SDK 里元素已经是 CMFormatDescription，直接 `raw as? CMFormatDescription`
-                // 会报「条件转换必定成功」的编译错误；先退回 Any 再取，两种签名都能编过。
-                let element: Any = raw
-                guard let description: CMFormatDescription = element as? CMFormatDescription else { continue }
+            // 本 SDK 的 formatDescriptions 元素类型就是 CMFormatDescription，
+            // 任何 `as?` 转换都会被判为「必定成功」而报错，这里直接用。
+            if let description = track.formatDescriptions.first {
                 info.codec = Self.fourCC(CMFormatDescriptionGetMediaSubType(description))
-                break
             }
         }
         videoInfo = info
