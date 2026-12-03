@@ -1,13 +1,14 @@
 import AVFoundation
 import Combine
+import CoreFoundation
 import CoreGraphics
 import CoreMedia
 import Dispatch
 import Foundation
 
 // 本文件里按 iOS 15 保守写法处理、或需要留意的符号：
-// - AVAssetTrack.formatDescriptions 在本 SDK 里是 [CMFormatDescription]；
-//   对它做 `as?` 会被判为「必定成功」而编译失败，所以直接取元素使用。
+// - AVAssetTrack.formatDescriptions 是 [Any]，元素为 CF 对象；本 SDK 不允许对
+//   CoreFoundation 类型做 as?/as!，因此经 CFArray 的 C 接口取元素。
 // - AVAsset.tracks(withMediaType:) 自 iOS 16 起标记 deprecated，但 iOS 15 确定可用，仅告警。
 // - AVPlayerItemAccessLogEvent.startupTime 作为 “first frame”。
 // - URLSessionTaskTransactionMetrics.countOfResponseBodyBytesReceived 的宽度用 Int64(...) 包裹。
@@ -342,13 +343,22 @@ final class StatsModel: ObservableObject {
             if track.estimatedDataRate > 0 {
                 info.bitrate = Double(track.estimatedDataRate)
             }
-            // 本 SDK 的 formatDescriptions 元素类型就是 CMFormatDescription，
-            // 任何 `as?` 转换都会被判为「必定成功」而报错，这里直接用。
-            if let description = track.formatDescriptions.first {
+            if let description = Self.firstFormatDescription(track.formatDescriptions) {
                 info.codec = Self.fourCC(CMFormatDescriptionGetMediaSubType(description))
             }
         }
         videoInfo = info
+    }
+
+    /// formatDescriptions 的元素是 CF 对象。这个 SDK 把「任何到 CoreFoundation
+    /// 类型的 as?/as!」都判成编译错误，所以走 CFArray 的 C 接口取第一个元素。
+    private static func firstFormatDescription(_ descriptions: [Any]) -> CMFormatDescription? {
+        let array = descriptions as NSArray as CFArray
+        guard CFArrayGetCount(array) > 0,
+              let pointer = CFArrayGetValueAtIndex(array, 0) else {
+            return nil
+        }
+        return Unmanaged<CMFormatDescription>.fromOpaque(pointer).takeUnretainedValue()
     }
 
     private static func bufferAhead(of item: AVPlayerItem) -> Double? {
