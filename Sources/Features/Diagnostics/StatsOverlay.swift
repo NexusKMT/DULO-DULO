@@ -10,7 +10,6 @@ struct StatsOverlay: View {
     @ObservedObject private var model: StatsModel
 
     private static let maxLines = 8
-    private static let panelWidth: CGFloat = 340
 
     init(model: StatsModel) {
         _model = ObservedObject(wrappedValue: model)
@@ -19,15 +18,16 @@ struct StatsOverlay: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             ForEach(visibleLines, id: \.self) { line in
+                // 宽度交给内容：一行放得下就占一行，放不下就折行。
+                // 写死宽度会在 iPad 上把内容截成省略号，留出大片空白。
                 Text(line)
-                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.system(.caption2, design: .monospaced))
         .foregroundColor(.white.opacity(0.92))
         .padding(6)
-        .frame(width: Self.panelWidth, alignment: .topLeading)
         .background(Color.black.opacity(0.55))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
