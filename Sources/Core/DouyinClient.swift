@@ -30,10 +30,15 @@ struct DouyinClient {
     }
 
     private func fetch(_ request: URLRequest) async throws -> Data {
+        let started = ProcessInfo.processInfo.systemUptime
         let data: Data
         let response: URLResponse
         do {
+            #if os(iOS)
+            (data, response) = try await session.data(for: request, delegate: StatsNetworkDelegate.shared)
+            #else
             (data, response) = try await session.data(for: request)
+            #endif
         } catch let urlError as URLError where urlError.code == .cancelled {
             throw CancellationError()
         } catch is CancellationError {
@@ -44,6 +49,14 @@ struct DouyinClient {
         guard let http = response as? HTTPURLResponse else {
             throw Failure.network
         }
+        #if os(iOS)
+        StatsModel.shared.recordDetail(
+            statusCode: http.statusCode,
+            milliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000,
+            byteCount: data.count,
+            attempt: nil
+        )
+        #endif
         guard http.statusCode == 200 else {
             throw Failure.http
         }

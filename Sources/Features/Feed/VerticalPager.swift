@@ -255,6 +255,11 @@ struct VerticalPager: UIViewControllerRepresentable {
         private var cellMode: CellMode = .unconfigured
 
         private(set) var currentItem: FeedStreamItem?
+        /// Metrics hook for the diagnostics panel (StatsModel.bind(player:)).
+        /// Emits the AVPlayer that currently drives this cell's active item, or nil once the
+        /// pager no longer treats this cell as the active one. Receivers should hold the value
+        /// weakly: this cell never emits nil on teardown while another cell has taken over.
+        var onActivePlayerChanged: ((AVPlayer?) -> Void)?
         private var currentTask: Task<Void, Never>?
         private var currentViewModel: FeedViewModel?
         private var currentStore: FeedStreamStore?
@@ -461,6 +466,11 @@ struct VerticalPager: UIViewControllerRepresentable {
                 cell.detachMotion()
             }
             detachPlayer()
+            // Report nil only while the pager still considers this cell active; if another cell
+            // already took over, staying silent keeps its freshly reported player from being cleared.
+            if currentStore?.activeStreamId == currentItem?.streamId {
+                onActivePlayerChanged?(nil)
+            }
         }
 
         func pausePlayback() {
@@ -942,19 +952,25 @@ struct VerticalPager: UIViewControllerRepresentable {
         }
 
         private func applyActive() {
-            guard currentItem != nil else { return }
+            guard let item = currentItem else { return }
+            StatsModel.shared.recordVideo(
+                id: item.video.id,
+                author: FeedViewModel.author(of: item.video)
+            )
             applyContentMode()
 
             switch cellMode {
             case .video(let playUrl):
                 playVideo(urlString: playUrl)
+                onActivePlayerChanged?(videoPlayer)
 
             case .gallery:
                 playBgm(urlString: currentBgmUrl)
                 scheduleMotionPlay(at: currentSlideIndex)
+                onActivePlayerChanged?(bgmPlayer)
 
             case .unconfigured:
-                break
+                onActivePlayerChanged?(nil)
             }
         }
 
@@ -1118,6 +1134,9 @@ struct VerticalPager: UIViewControllerRepresentable {
                 viewModel: viewModel,
                 store: store
             )
+            cell.onActivePlayerChanged = { player in
+                StatsModel.shared.bind(player: player)
+            }
             return cell
         }
 

@@ -21,6 +21,14 @@ struct DuloApp: App {
 
     @StateObject private var viewModel = FeedViewModel()
 
+    init() {
+        #if canImport(UIKit)
+        // 诊断面板是单例，后台回调会写它的计数器；先在主线程建好，避免首次触碰发生在
+        // URLSession 的 delegate 线程上。
+        _ = StatsModel.shared
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             FeedScreen(viewModel: viewModel)

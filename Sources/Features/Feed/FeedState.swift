@@ -17,29 +17,18 @@ final class FeedViewModel: ObservableObject {
     private var inFlight: [String: InFlight] = [:]
     private var nextRequestId = 0
 
-    var onMoreVideos: (([VideoItem]) -> Void)? {
-        didSet {
-            guard let onMoreVideos, !pendingShardItems.isEmpty else { return }
-            let pending = pendingShardItems
-            pendingShardItems = []
-            onMoreVideos(pending)
-        }
-    }
-    private var pendingShardItems: [VideoItem] = []
-    private var mergedShardPaths: Set<String> = []
-
     init() {
         loadFeed()
     }
 
-    func loadFeed() {
+    func loadFeed(forceReload: Bool = false) {
         if isLoading { return }
         error = nil
         isLoading = true
         Task {
             defer { isLoading = false }
             do {
-                try await loadShardedFeed()
+                try await loadAll(forceReload: forceReload)
             } catch let mediaError as MediaException {
                 videos = []
                 self.error = mediaError.message
@@ -50,33 +39,38 @@ final class FeedViewModel: ObservableObject {
         }
     }
 
-    private func loadShardedFeed() async throws {
-        let baseUrl = AppSettings.assetsBaseUrl
-        let index = try await client.loadManifestIndex(baseUrl: baseUrl)
-        guard let start = index.shards.indices.randomElement() else {
-            throw MediaException("分片索引为空")
-        }
-        let first = try await client.loadShard(index.shards[start], baseUrl: baseUrl)
-        guard !first.isEmpty else { throw MediaException("服务器目录中无可用视频") }
-        mergedShardPaths = [index.shards[start].p]
-        videos = first
+    private func loadAll(forceReload: Bool) async throws {
+        let items = try await client.loadFeed(
+            baseUrl: AppSettings.assetsBaseUrl,
+            forceReload: forceReload
+        )
+        guard !items.isEmpty else { throw MediaException("服务器目录中无可用视频") }
+        videos = items
+        #if os(iOS)
+        StatsModel.shared.recordSession(
+            itemCount: items.count,
+            authorCount: Self.authorCount(in: items),
+            repeatRatio: Self.repeatRatio(in: items)
+        )
+        #endif
+    }
 
-        let remaining = Array(index.shards[(start + 1)...]) + Array(index.shards[..<start])
-        Task { [weak self] in
-            for shard in remaining {
-                guard let self else { return }
-                guard let items = try? await self.client.loadShard(shard, baseUrl: baseUrl) else { continue }
-                await MainActor.run {
-                    guard !self.mergedShardPaths.contains(shard.p) else { return }
-                    self.mergedShardPaths.insert(shard.p)
-                    if let onMoreVideos = self.onMoreVideos {
-                        onMoreVideos(items)
-                    } else {
-                        self.pendingShardItems.append(contentsOf: items)
-                    }
-                }
-            }
-        }
+    /// `title` 是服务端拼出的「作者名: 文案」，没有文案时就是作者名本身，
+    /// 所以第一个 ": " 之前的那一段就是作者。
+    static func author(of item: VideoItem) -> String {
+        guard let range = item.title.range(of: ": ") else { return item.title }
+        return String(item.title[..<range.lowerBound])
+    }
+
+    static func authorCount(in items: [VideoItem]) -> Int {
+        Set(items.map { Self.author(of: $0) }).count
+    }
+
+    /// 同一 id 在一次目录里出现两次即为重复，比例按条目计。
+    static func repeatRatio(in items: [VideoItem]) -> Double? {
+        guard !items.isEmpty else { return nil }
+        let unique = Set(items.map(\.id)).count
+        return 1 - Double(unique) / Double(items.count)
     }
 
     @discardableResult
@@ -148,10 +142,6 @@ final class FeedStreamStore: ObservableObject {
         prewarmStreamId = items.indices.contains(index) ? items[index].streamId : nil
     }
 
-    func appendVideos(_ videos: [VideoItem]) {
-        queue.append(videos)
-    }
-
     func appendNextIfNeeded(near index: Int) {
         guard index >= items.count - 10 else { return }
         for _ in 0..<30 {
@@ -162,7 +152,7 @@ final class FeedStreamStore: ObservableObject {
 }
 
 final class ShuffledVideoQueue<Random: RandomNumberGenerator> {
-    private var videos: [VideoItem]
+    private let videos: [VideoItem]
     private var random: Random
     private var remaining: [VideoItem] = []
     private var headIndex = 0
@@ -174,11 +164,6 @@ final class ShuffledVideoQueue<Random: RandomNumberGenerator> {
         precondition(!videos.isEmpty, "an empty library cannot create a queue")
         self.videos = videos
         self.random = random
-    }
-
-    func append(_ more: [VideoItem]) {
-        guard !more.isEmpty else { return }
-        videos.append(contentsOf: more)
     }
 
     func next() -> VideoItem {

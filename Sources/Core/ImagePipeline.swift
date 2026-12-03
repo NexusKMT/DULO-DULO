@@ -19,7 +19,10 @@ final class ImagePipeline {
                     cachePolicy: .reloadIgnoringLocalCacheData,
                     timeoutInterval: 15
                 )
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await URLSession.shared.data(
+                    for: request,
+                    delegate: StatsNetworkDelegate.shared
+                )
                 guard let http = response as? HTTPURLResponse,
                       http.statusCode == 200,
                       !data.isEmpty else { return nil }

@@ -23,14 +23,13 @@ struct FeedScreen: View {
                 statusOverlay
             }
         }
-        .task(id: viewModel.videos.isEmpty) {
-            if store == nil && !viewModel.videos.isEmpty {
-                let created = FeedStreamStore(videos: viewModel.videos)
-                store = created
-                viewModel.onMoreVideos = { [weak created] items in
-                    created?.appendVideos(items)
-                }
+        .statsOverlay()
+        .task(id: viewModel.videos) {
+            guard !viewModel.videos.isEmpty else {
+                store = nil
+                return
             }
+            store = FeedStreamStore(videos: viewModel.videos)
         }
         .onChange(of: scenePhase) { phase in
             updateIdleTimer(phase: phase)
@@ -62,7 +61,7 @@ struct FeedScreen: View {
             Text(viewModel.error ?? "未检测到局域网视频")
                 .foregroundStyle(.white.opacity(0.7))
             Button {
-                viewModel.loadFeed()
+                viewModel.loadFeed(forceReload: true)
             } label: {
                 Text("重试")
                     .foregroundStyle(.white)
