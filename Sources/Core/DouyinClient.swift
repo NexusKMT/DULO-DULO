@@ -160,7 +160,9 @@ struct DouyinClient {
     }
 
     private static func playURL(of video: Video) -> URL? {
-        let cap = FleetDeviceCatalog.current
+        let allowsHEVC = FleetDeviceCatalog.allowsHEVC
+        let maxResolution = FleetDeviceCatalog.maxVideoResolution
+        let maxFrameRate = FleetDeviceCatalog.maxVideoFrameRate
         let renditions: [Rendition] = (video.bitRate ?? []).compactMap { stream -> Rendition? in
             guard let raw = stream.playAddr?.urlList?.first,
                   !raw.isEmpty,
@@ -176,10 +178,10 @@ struct DouyinClient {
         }
         let candidates = renditions.filter {
             $0.resolution > 0 &&
-            $0.resolution <= cap.maxResolution &&
+            $0.resolution <= maxResolution &&
             $0.fps > 0 &&
-            $0.fps <= cap.maxFrameRate &&
-            (cap.allowsHEVC || !$0.isH265)
+            $0.fps <= maxFrameRate &&
+            (! $0.isH265 || allowsHEVC)
         }
         if let best = candidates.max(by: { left, right in
             if left.resolution != right.resolution {
