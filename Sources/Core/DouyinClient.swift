@@ -181,7 +181,7 @@ struct DouyinClient {
             $0.resolution <= maxResolution &&
             $0.fps > 0 &&
             $0.fps <= maxFrameRate &&
-            (! $0.isH265 || allowsHEVC)
+            (!$0.isH265 || allowsHEVC)
         }
         if let best = candidates.max(by: { left, right in
             if left.resolution != right.resolution {
