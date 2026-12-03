@@ -173,7 +173,8 @@ struct DouyinClient {
                 bitRate: stream.bitRate ?? 0,
                 resolution: resolution,
                 fps: stream.fps ?? 0,
-                isH265: stream.isH265 ?? false
+                isH265: stream.isH265 ?? false,
+                isVideoOnly: (stream.format ?? "").lowercased() == "dash"
             )
         }
         let candidates = renditions.filter {
@@ -181,7 +182,8 @@ struct DouyinClient {
             $0.resolution <= maxResolution &&
             $0.fps > 0 &&
             $0.fps <= maxFrameRate &&
-            (!$0.isH265 || allowsHEVC)
+            (!$0.isH265 || allowsHEVC) &&
+            !$0.isVideoOnly
         }
         if let best = candidates.max(by: { left, right in
             if left.resolution != right.resolution {
@@ -219,6 +221,7 @@ struct DouyinClient {
         let resolution: Int
         let fps: Int
         let isH265: Bool
+        let isVideoOnly: Bool
     }
 }
 
@@ -263,12 +266,15 @@ private struct BitRate: Decodable {
     let playAddr: URLList?
     let definition: String?
     let isH265: Bool?
+    /// "mp4" 是音画同轨，"dash" 只有视频轨；没有音轨的档不能当播放源。
+    let format: String?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         bitRate = container.lenientInt64(.bitRate)
         fps = container.lenientInt64(.fps).map(Int.init)
         isH265 = container.lenientInt64(.isH265).map { $0 != 0 }
+        format = try container.decodeIfPresent(String.self, forKey: .format)
         playAddr = try container.decodeIfPresent(URLList.self, forKey: .playAddr)
         if let raw = try? container.decode(String.self, forKey: .videoExtra),
            let data = raw.data(using: .utf8),
@@ -285,6 +291,7 @@ private struct BitRate: Decodable {
         case playAddr = "play_addr"
         case videoExtra = "video_extra"
         case isH265 = "is_h265"
+        case format
     }
 }
 
