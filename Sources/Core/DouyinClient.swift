@@ -160,6 +160,7 @@ struct DouyinClient {
     }
 
     private static func playURL(of video: Video) -> URL? {
+        let cap = FleetDeviceCatalog.current
         let renditions: [Rendition] = (video.bitRate ?? []).compactMap { stream -> Rendition? in
             guard let raw = stream.playAddr?.urlList?.first,
                   !raw.isEmpty,
@@ -169,14 +170,16 @@ struct DouyinClient {
                 url: url,
                 bitRate: stream.bitRate ?? 0,
                 resolution: resolution,
-                fps: stream.fps ?? 0
+                fps: stream.fps ?? 0,
+                isH265: stream.isH265 ?? false
             )
         }
         let candidates = renditions.filter {
             $0.resolution > 0 &&
-            $0.resolution <= FleetDeviceCatalog.maxVideoResolution &&
+            $0.resolution <= cap.maxResolution &&
             $0.fps > 0 &&
-            $0.fps <= FleetDeviceCatalog.maxVideoFrameRate
+            $0.fps <= cap.maxFrameRate &&
+            (cap.allowsHEVC || !$0.isH265)
         }
         if let best = candidates.max(by: { left, right in
             if left.resolution != right.resolution {
@@ -213,6 +216,7 @@ struct DouyinClient {
         let bitRate: Int64
         let resolution: Int
         let fps: Int
+        let isH265: Bool
     }
 }
 
@@ -256,11 +260,13 @@ private struct BitRate: Decodable {
     let fps: Int?
     let playAddr: URLList?
     let definition: String?
+    let isH265: Bool?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         bitRate = container.lenientInt64(.bitRate)
         fps = container.lenientInt64(.fps).map(Int.init)
+        isH265 = container.lenientInt64(.isH265).map { $0 != 0 }
         playAddr = try container.decodeIfPresent(URLList.self, forKey: .playAddr)
         if let raw = try? container.decode(String.self, forKey: .videoExtra),
            let data = raw.data(using: .utf8),
@@ -276,6 +282,7 @@ private struct BitRate: Decodable {
         case fps = "FPS"
         case playAddr = "play_addr"
         case videoExtra = "video_extra"
+        case isH265 = "is_h265"
     }
 }
 
